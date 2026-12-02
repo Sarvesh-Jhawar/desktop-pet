@@ -27,6 +27,8 @@ speech-engine/dist/*
 !speech-engine/dist/milly-tts/
 speech-engine/dist/milly-tts/*
 !speech-engine/dist/milly-tts/.gitkeep
+speech-engine/voices/*.onnx
+speech-engine/local/
 
 # Test Audio Models & Recordings
 test-pet-audio/.venv/

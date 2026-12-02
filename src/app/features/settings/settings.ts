@@ -7,7 +7,7 @@ import {
   signal
 } from '@angular/core';
 import { disable, emit, enable, isEnabled, load } from '../../core/desktop-bridge';
-import { SpeechService } from '../../core/speech.service';
+import { isSpeechModel, SpeechService } from '../../core/speech.service';
 import {
   isCustomPetBodyColor,
   isPetBodyColor,
@@ -35,7 +35,7 @@ export class Settings implements OnInit {
 
   autostartEnabled = signal(false);
   alwaysOnTop = signal(true);
-  soundsEnabled = signal(false);
+  soundsEnabled = signal(true);
   eyesFollowCursor = signal(true);
   currentSize = signal<PetSize>('medium');
   currentBodyColor = signal<PetBodyColor>('original');
@@ -52,6 +52,8 @@ export class Settings implements OnInit {
   });
   selectedDesigns = signal<PetDesignId[]>([]);
 
+  voiceSettingError = signal('');
+
   async ngOnInit(): Promise<void> {
     this.syncSpectrumFromHex(this.customColor());
     void this.speech.initialize().catch(error => {
@@ -66,7 +68,7 @@ export class Settings implements OnInit {
       this.alwaysOnTop.set(savedAlwaysOnTop ?? true);
 
       const savedSoundsEnabled = await store.get<boolean>('soundsEnabled');
-      this.soundsEnabled.set(savedSoundsEnabled ?? false);
+      this.soundsEnabled.set(savedSoundsEnabled ?? true);
 
       const savedEyesFollowCursor = await store.get<boolean>('eyesFollowCursor');
       this.eyesFollowCursor.set(savedEyesFollowCursor ?? true);
@@ -317,10 +319,39 @@ export class Settings implements OnInit {
   }
 
   async testVoice(): Promise<void> {
+    if (this.speech.muted()) {
+      this.voiceSettingError.set('Voice is muted. Turn it on before testing.');
+      return;
+    }
+    this.voiceSettingError.set('');
     try {
       await this.speech.speak("Hey! I'm Milly. Let's make today productive!");
     } catch (error) {
       console.error('Failed to start the local speech engine:', error);
+    }
+  }
+
+  changeSpeechModel(event: Event): void {
+    const target = event.currentTarget;
+    if (!(target instanceof HTMLSelectElement) || !isSpeechModel(target.value)) {
+      return;
+    }
+    this.voiceSettingError.set('');
+    try {
+      this.speech.setModel(target.value);
+    } catch (error) {
+      console.error('Failed to select the local voice model:', error);
+      this.voiceSettingError.set('Could not save the selected voice model.');
+    }
+  }
+
+  async toggleVoiceOutput(): Promise<void> {
+    this.voiceSettingError.set('');
+    try {
+      await this.speech.setMuted(!this.speech.muted());
+    } catch (error) {
+      console.error('Failed to update the voice setting:', error);
+      this.voiceSettingError.set('Could not update the voice setting. Please try again.');
     }
   }
 
@@ -333,11 +364,18 @@ export class Settings implements OnInit {
   }
 
   speechStatus(): string {
+    if (this.speech.muted()) return 'Voice is muted. Turn it on to hear Milly.';
     switch (this.speech.status()) {
       case 'loading':
-        return 'Starting local voice engine…';
+        return this.speech.model().startsWith('linnet-')
+          ? 'Loading the Linnet voice…'
+          : this.speech.model() !== 'kokoro'
+          ? 'Loading the Piper voice…'
+          : 'Starting local voice engine…';
       case 'downloading':
-        return 'Downloading the Kokoro voice files…';
+        return this.speech.model() === 'kokoro'
+          ? 'Downloading the Kokoro voice files…'
+          : 'Preparing the Piper voice…';
       case 'synthesizing':
         return 'Generating speech…';
       case 'playing':

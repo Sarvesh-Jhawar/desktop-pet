@@ -44,10 +44,13 @@ import { ClipboardStashService } from '../../core/clipboard-stash.service';
 import type { ClipboardStashSlot } from '../../core/clipboard-stash.service';
 import { NotesService } from '../../core/notes.service';
 import type { QuickNote } from '../../core/notes.service';
-import { SpeechService } from '../../core/speech.service';
+import { SpeechService, splitSpeechText } from '../../core/speech.service';
+import { NewsService } from '../../core/news.service';
+import type { NewsArticle } from '../../core/news.service';
 import { MotivationalQuoteService } from '../../core/motivational-quote.service';
 import { MotivationalStoryService } from '../../core/motivational-story.service';
 import { TaskStoreService } from '../../core/task-store.service';
+import { CalendarStoreService } from '../../core/calendar-store.service';
 import {
   ActiveHealthHabit,
   HealthHabitService,
@@ -58,8 +61,18 @@ import { Task } from '../../shared/task.model';
 type PetSize = 'small' | 'medium' | 'large';
 type QuickActionCommand =
   | { action: 'start-timer'; duration: number; label: string }
+  | {
+      action: 'timer-control';
+      control: 'start' | 'pause' | 'resume' | 'reset' | 'pause-all' | 'reset-all';
+      timerId?: string;
+    }
   | { action: 'motivate'; content: 'quote' | 'story' }
-  | { action: 'read-out'; category: 'tasks' | 'timers' | 'reminders' }
+  | { action: 'motivation-replay' }
+  | { action: 'motivation-save' }
+  | { action: 'task-top' }
+  | { action: 'read-out'; category: 'tasks' | 'timers' | 'reminders' | 'agenda' | 'news' }
+  | { action: 'news-article'; article: NewsArticle }
+  | { action: 'speech-mute'; muted: boolean }
   | { action: 'reminder-added'; title: string };
 
 interface SpeechQueueItem {
@@ -69,6 +82,8 @@ interface SpeechQueueItem {
   navigationVersion: number;
   fallbackDurationMs: number;
   generation: number;
+  expandBubble?: boolean;
+  onPlaybackStart?: () => void;
   resolve: () => void;
 }
 
@@ -85,15 +100,27 @@ type QuickWheelActionId =
 type QuickWheelSubActionId =
   | 'timer-25'
   | 'timer-5'
+  | 'timer-50'
   | 'timer-custom'
+  | 'timer-controls'
   | 'task-add'
   | 'task-complete'
+  | 'task-manage'
+  | 'task-top'
+  | 'task-list'
   | 'read-tasks'
   | 'read-timers'
   | 'read-reminders'
+  | 'read-agenda'
+  | 'read-news'
+  | 'news-feed'
+  | 'speech-mute'
   | 'reminder-create'
   | 'motivation-quote'
-  | 'motivation-story';
+  | 'motivation-story'
+  | 'motivation-next-quote'
+  | 'motivation-replay'
+  | 'motivation-save';
 
 interface QuickWheelSubAction {
   id: QuickWheelSubActionId;
@@ -110,8 +137,7 @@ interface QuickWheelAction {
 }
 
 function splitIntoSentences(message: string): string[] {
-  const sentences = message.match(/[^.!?]+[.!?]+["')\]]*|[^.!?]+$/g);
-  return sentences?.map(sentence => sentence.trim()).filter(Boolean) ?? [message];
+  return splitSpeechText(message);
 }
 
 const SIZE_MAP: Record<PetSize, number> = {
@@ -122,40 +148,59 @@ const SIZE_MAP: Record<PetSize, number> = {
 
 const QUICK_ACTION_DIAMETER = Math.round(SIZE_MAP.medium * 0.88);
 
+const READ_OUT_POSITIONS = [
+  'top:0;right:auto;bottom:auto;left:50%;transform:translateX(-50%)',
+  'top:20%;right:0;bottom:auto;left:auto;transform:translateY(-50%)',
+  'top:50%;right:0;bottom:auto;left:auto;transform:translateY(-50%)',
+  'top:80%;right:0;bottom:auto;left:auto;transform:translateY(-50%)',
+  'top:auto;right:auto;bottom:0;left:50%;transform:translateX(-50%)',
+  'top:75%;right:auto;bottom:auto;left:0;transform:translateY(-50%)',
+  'top:25%;right:auto;bottom:auto;left:0;transform:translateY(-50%)'
+];
+
 const QUICK_WHEEL_ACTIONS: QuickWheelAction[] = [
   {
     id: 'timer',
     label: 'Start timer',
     shortLabel: 'Timer',
-    hint: 'Choose a duration',
+    hint: 'Choose a preset, custom time, or timer control',
     icon: '⏱',
     subActions: [
       { id: 'timer-25', label: '25 min' },
       { id: 'timer-5', label: '5 min' },
-      { id: 'timer-custom', label: 'Custom' }
+      { id: 'timer-50', label: '50 min' },
+      { id: 'timer-custom', label: 'Custom' },
+      { id: 'timer-controls', label: 'Timer controls' }
     ]
   },
   {
     id: 'tasks',
     label: 'Tasks',
     shortLabel: 'Tasks',
-    hint: 'Add or complete a task',
+    hint: 'Add, finish, clear done, or focus a task',
     icon: '✓',
     subActions: [
       { id: 'task-add', label: 'Add Task' },
-      { id: 'task-complete', label: 'Complete Task' }
+      { id: 'task-complete', label: 'Complete Task' },
+      { id: 'task-manage', label: 'Delete / clear done' },
+      { id: 'task-top', label: "Today's top task" },
+      { id: 'task-list', label: 'Open task list' }
     ]
   },
   {
     id: 'read-out',
     label: 'Read out',
     shortLabel: 'Read out',
-    hint: 'Hear tasks, timers, or reminders',
+    hint: 'Hear tasks, timers, reminders, news, or today’s agenda',
     icon: '◉',
     subActions: [
       { id: 'read-tasks', label: 'Tasks' },
       { id: 'read-timers', label: 'Timers' },
-      { id: 'read-reminders', label: 'Reminders' }
+      { id: 'read-reminders', label: 'Reminders' },
+      { id: 'read-agenda', label: "Today's agenda" },
+      { id: 'speech-mute', label: 'Mute voice' },
+      { id: 'read-news', label: 'Tell News' },
+      { id: 'news-feed', label: 'News Feed' }
     ]
   },
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', hint: 'Open your dashboard', icon: '▦', subActions: [] },
@@ -171,11 +216,14 @@ const QUICK_WHEEL_ACTIONS: QuickWheelAction[] = [
     id: 'motivation',
     label: 'Motivation',
     shortLabel: 'Motivate',
-    hint: 'Get a quote or story',
+    hint: 'Hear, replay, or save a quote or story',
     icon: '✦',
     subActions: [
       { id: 'motivation-quote', label: 'Quote' },
-      { id: 'motivation-story', label: 'Story' }
+      { id: 'motivation-story', label: 'Story' },
+      { id: 'motivation-next-quote', label: 'Next quote' },
+      { id: 'motivation-replay', label: 'Replay last' },
+      { id: 'motivation-save', label: 'Save last to Notes' }
     ]
   },
   {
@@ -213,6 +261,8 @@ export class Pet implements OnInit, OnDestroy {
 
   private readonly reminderStore = inject(ReminderStoreService);
 
+  private readonly calendarStore = inject(CalendarStoreService);
+
   private readonly petState = inject(PetStateService);
 
   private readonly petRules = inject(PetRulesService);
@@ -225,7 +275,11 @@ export class Pet implements OnInit, OnDestroy {
 
   readonly notesService = inject(NotesService);
 
-  private readonly speech = inject(SpeechService);
+  readonly speech = inject(SpeechService);
+
+  readonly news = inject(NewsService);
+
+  readonly readOutPositions = READ_OUT_POSITIONS;
 
   private readonly motivationalQuotes = inject(MotivationalQuoteService);
 
@@ -258,6 +312,8 @@ export class Pet implements OnInit, OnDestroy {
   private processingSpeechQueue = false;
 
   private speechQueueGeneration = 0;
+
+  private speechRequestMade = false;
 
   private lastClickSpeechAt = 0;
 
@@ -309,6 +365,10 @@ export class Pet implements OnInit, OnDestroy {
     return index === null ? undefined : this.quickWheelActions[index];
   }
 
+  get hasCompletedQuickTasks(): boolean {
+    return this.quickTasks().some(task => task.completed);
+  }
+
   get quickWheelBaseVisible(): boolean {
     return !this.quickTimerMode() &&
       !this.quickReminderMode() &&
@@ -337,6 +397,18 @@ export class Pet implements OnInit, OnDestroy {
 
   quickTaskCompleteMode = signal(false);
 
+  quickTaskDeleteMode = signal(false);
+
+  quickTaskConfirmClear = signal(false);
+
+  quickTimerControlsMode = signal(false);
+
+  quickTimerConfirmReset = signal(false);
+
+  quickTimers = signal<TimerState[]>([]);
+
+  quickTimerStatesLoaded = signal(false);
+
   quickTimerMinutes = 25;
 
   quickTimerLabel = '';
@@ -361,6 +433,7 @@ export class Pet implements OnInit, OnDestroy {
 
   quickActionPosition = signal({ x: 50, y: 50 });
 
+  private lastMotivationalContent: { title: string; text: string } | null = null;
 
   /*
    * =========================================================
@@ -404,6 +477,10 @@ export class Pet implements OnInit, OnDestroy {
   private unlistenTimerCommand?: () => void;
 
   private unlistenTimerRequestState?: () => void;
+
+  private unlistenQuickTimerTick?: () => void;
+
+  private quickTimerLoadTimeout?: ReturnType<typeof setTimeout>;
 
   private unlistenSoundsToggled?: () => void;
 
@@ -459,6 +536,22 @@ export class Pet implements OnInit, OnDestroy {
 
     if (this.quickActionsOverlay) {
       await this.sound.init();
+      try {
+        this.unlistenQuickTimerTick = await listen<TimerState[]>(
+          'timer-tick',
+          event => {
+            if (this.quickTimerLoadTimeout) {
+              clearTimeout(this.quickTimerLoadTimeout);
+              this.quickTimerLoadTimeout = undefined;
+            }
+            this.quickTimers.set(event.payload);
+            this.quickTimerStatesLoaded.set(true);
+          }
+        );
+      } catch (error) {
+        console.error('Could not listen for timer updates:', error);
+        this.quickActionError.set('Could not load timer controls. Please try again.');
+      }
       this.quickActionsVisible.set(true);
       this.sound.playWheelOpen();
       window.addEventListener('pointerdown', this.onGlobalPointerDown);
@@ -863,6 +956,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
   }
 
   private greetOnFirstShow(): Promise<void> {
+    if (this.speechRequestMade) return Promise.resolve();
     this.startupGreeting ??= this.loadStartupGreeting();
     return this.startupGreeting;
   }
@@ -945,13 +1039,15 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     message: string,
     fallbackDurationMs: number,
     throttleClick = false,
-    generation = this.speechQueueGeneration
+    generation = this.speechQueueGeneration,
+    options?: { expandBubble?: boolean; onPlaybackStart?: () => void }
   ): Promise<void> {
     if (generation !== this.speechQueueGeneration) {
       return Promise.resolve();
     }
 
     if (!this.isDesktopShell) {
+      if (options?.expandBubble) this.speechBubbleMinimized.set(false);
       this.showBubble(message, fallbackDurationMs);
       return Promise.resolve();
     }
@@ -976,6 +1072,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
         navigationVersion: 0,
         fallbackDurationMs,
         generation,
+        ...options,
         resolve
       });
       void this.processSpeechQueue();
@@ -1000,18 +1097,16 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
         this.activeSpeechSentenceIndex.set(-1);
         this.currentSpeechSentence.set('');
         this.speechPlaybackActive.set(false);
-        this.speechBubbleMinimized.set(true);
+        this.speechBubbleMinimized.set(!item.expandBubble);
 
         let bubbleShown = false;
         let fallbackShown = false;
         let bubbleShowTimeout: ReturnType<typeof setTimeout> | undefined;
         try {
-          while (item.sentenceIndex < item.sentences.length) {
-            if (item.generation !== this.speechQueueGeneration) break;
-
-            const sentenceIndex = item.sentenceIndex;
+          if (item.generation === this.speechQueueGeneration) {
             const navigationVersion = item.navigationVersion;
-            const speechText = item.sentences.slice(sentenceIndex).join(' ');
+            const sentenceIndex = 0;
+            const speechText = item.message;
             this.activeSpeechSentenceIndex.set(sentenceIndex);
             this.currentSpeechSentence.set(item.sentences[sentenceIndex]);
 
@@ -1029,6 +1124,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
                   this.setSpeakingAnimation(true);
                   bubbleShown = true;
                   this.speechPlaybackActive.set(true);
+                  item.onPlaybackStart?.();
                   this.scheduleSpeechProgress(item, sentenceIndex);
                   bubbleShowTimeout = setTimeout(() => {
                     bubbleShowTimeout = undefined;
@@ -1042,9 +1138,13 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
                   playbackEnded = true;
                   this.speechPlaybackActive.set(false);
                   this.clearSpeechProgress();
-                  item.sentenceIndex = item.sentences.length - 1;
-                  this.activeSpeechSentenceIndex.set(item.sentenceIndex);
-                  this.currentSpeechSentence.set(item.sentences[item.sentenceIndex]);
+                  if (item.navigationVersion === navigationVersion) {
+                    item.sentenceIndex = item.sentences.length;
+                    this.activeSpeechSentenceIndex.set(item.sentenceIndex);
+                    this.currentSpeechSentence.set(
+                      item.sentences[item.sentenceIndex] ?? ''
+                    );
+                  }
                   if (bubbleShowTimeout) {
                     clearTimeout(bubbleShowTimeout);
                     bubbleShowTimeout = undefined;
@@ -1514,6 +1614,10 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.quickTaskMode.set(false);
     this.quickTaskAddMode.set(false);
     this.quickTaskCompleteMode.set(false);
+    this.quickTaskDeleteMode.set(false);
+    this.quickTaskConfirmClear.set(false);
+    this.quickTimerControlsMode.set(false);
+    this.quickTimerConfirmReset.set(false);
     this.quickStashMode.set(false);
     this.quickNotesMode.set(false);
     this.quickTimerMode.set(false);
@@ -1557,6 +1661,10 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.quickTaskMode.set(false);
     this.quickTaskAddMode.set(false);
     this.quickTaskCompleteMode.set(false);
+    this.quickTaskDeleteMode.set(false);
+    this.quickTaskConfirmClear.set(false);
+    this.quickTimerControlsMode.set(false);
+    this.quickTimerConfirmReset.set(false);
     this.quickStashError.set('');
     this.quickStashStatus.set('');
     this.quickStashCopiedId.set(null);
@@ -1676,14 +1784,23 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     switch (subAction.id) {
       case 'timer-25':
       case 'timer-5':
+      case 'timer-50':
         this.openQuickTimerOptions();
-        this.selectQuickTimer(subAction.id === 'timer-25' ? 25 : 5);
+        this.selectQuickTimer(
+          subAction.id === 'timer-25' ? 25 : subAction.id === 'timer-50' ? 50 : 5
+        );
         this.selectedAction.set(null);
         break;
       case 'timer-custom':
         this.openQuickTimerOptions();
         this.beginCustomQuickTimer();
         this.selectedAction.set(null);
+        break;
+      case 'timer-controls':
+        this.openQuickTimerOptions();
+        this.quickTimerControlsMode.set(true);
+        this.selectedAction.set(null);
+        await this.loadQuickTimers();
         break;
       case 'task-add':
         await this.beginQuickTask();
@@ -1700,6 +1817,21 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
           this.selectedAction.set(null);
         }
         break;
+      case 'task-manage':
+        await this.beginQuickTask();
+        if (this.quickTaskMode()) {
+          this.quickTaskDeleteMode.set(true);
+          this.selectedAction.set(null);
+        }
+        break;
+      case 'task-top':
+        this.selectedAction.set(null);
+        await this.readTopTask();
+        break;
+      case 'task-list':
+        this.selectedAction.set(null);
+        await this.openDashboardFromWheel();
+        break;
       case 'read-tasks':
         this.selectedAction.set(null);
         await this.readOutTasks();
@@ -1712,6 +1844,22 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
         this.selectedAction.set(null);
         await this.readOutReminders();
         break;
+      case 'read-agenda':
+        this.selectedAction.set(null);
+        await this.readOutAgenda();
+        break;
+      case 'read-news':
+        this.selectedAction.set(null);
+        await this.readOutNews();
+        break;
+      case 'news-feed':
+        this.selectedAction.set(null);
+        await this.openNewsFeed();
+        break;
+      case 'speech-mute':
+        this.selectedAction.set(null);
+        await this.toggleSpeechMute();
+        break;
       case 'reminder-create':
         this.openQuickReminderForm();
         this.selectedAction.set(null);
@@ -1723,6 +1871,18 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
       case 'motivation-story':
         this.selectedAction.set(null);
         await this.selectInterestingStory();
+        break;
+      case 'motivation-next-quote':
+        this.selectedAction.set(null);
+        await this.selectMotivationalQuote();
+        break;
+      case 'motivation-replay':
+        this.selectedAction.set(null);
+        await this.replayMotivationalContent();
+        break;
+      case 'motivation-save':
+        this.selectedAction.set(null);
+        await this.saveMotivationalContent();
         break;
     }
   }
@@ -1740,6 +1900,10 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.quickTaskMode.set(false);
     this.quickTaskAddMode.set(false);
     this.quickTaskCompleteMode.set(false);
+    this.quickTaskDeleteMode.set(false);
+    this.quickTaskConfirmClear.set(false);
+    this.quickTimerControlsMode.set(false);
+    this.quickTimerConfirmReset.set(false);
     this.quickStashMode.set(false);
     this.quickNotesMode.set(false);
     this.quickTaskError.set('');
@@ -1991,6 +2155,8 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.quickTimerMode.set(true);
     this.quickTimerLabelMode.set(false);
     this.quickCustomTimerMode.set(false);
+    this.quickTimerControlsMode.set(false);
+    this.quickTimerConfirmReset.set(false);
     this.quickTimerMinutes = 25;
     this.quickTimerError.set('');
   }
@@ -2033,6 +2199,45 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
       return;
     }
     await this.speakMotivationalContent('story');
+  }
+
+  async replayMotivationalContent(): Promise<void> {
+    if (this.quickActionsOverlay) {
+      await this.dispatchQuickAction({ action: 'motivation-replay' });
+      return;
+    }
+    const last = this.lastMotivationalContent;
+    this.closeQuickActions();
+    if (!last) {
+      this.showBubble('Choose a quote or story first, then you can replay it.', 4000);
+      return;
+    }
+    await this.enqueueSpeech(`${last.title}${last.title ? '. ' : ''}${last.text}`, 120000);
+  }
+
+  async saveMotivationalContent(): Promise<void> {
+    if (this.quickActionsOverlay) {
+      await this.dispatchQuickAction({ action: 'motivation-save' });
+      return;
+    }
+    const last = this.lastMotivationalContent;
+    this.closeQuickActions();
+    if (!last) {
+      this.showBubble('Choose a quote or story before saving it to Notes.', 4000);
+      return;
+    }
+    const note = this.notesService.createNote();
+    this.notesService.updateTitle(note.id, last.title || 'Motivational quote');
+    this.notesService.updateContent(
+      note.id,
+      `${last.title ? `${last.title}\n\n` : ''}${last.text}`
+    );
+    const error = this.notesService.storageError();
+    if (error) {
+      this.showBubble(error, 4000);
+      return;
+    }
+    this.showBubble('Saved to Quick Notes.', 3000);
   }
 
   async addQuickReminder(event: Event): Promise<void> {
@@ -2114,6 +2319,53 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     }
   }
 
+  async readOutNews(): Promise<void> {
+    if (this.quickActionsOverlay) {
+      await this.dispatchQuickAction({ action: 'read-out', category: 'news' });
+      return;
+    }
+    this.closeQuickActions();
+    const generation = await this.replaceSpeechQueue();
+    await this.news.readNextOrLatestNews(
+      () => generation === this.speechQueueGeneration,
+      (message, onPlaybackStart) => this.enqueueSpeech(message, 120000, false, generation, {
+        expandBubble: true,
+        onPlaybackStart
+      })
+    );
+    if (generation === this.speechQueueGeneration && this.news.error()) {
+      this.showBubble(this.news.error(), 4000);
+    }
+  }
+
+  private async readNewsArticle(article: NewsArticle): Promise<void> {
+    const generation = await this.replaceSpeechQueue();
+    if (generation !== this.speechQueueGeneration) return;
+    await this.news.speakItem(article, (message, onPlaybackStart) =>
+      this.enqueueSpeech(message, 120000, false, generation, {
+        expandBubble: true,
+        onPlaybackStart
+      })
+    );
+    if (generation === this.speechQueueGeneration && this.news.error()) {
+      this.showBubble(this.news.error(), 4000);
+    }
+  }
+
+  async openNewsFeed(): Promise<void> {
+    if (!this.isDesktopShell) {
+      globalThis.location.hash = '#/news';
+      return;
+    }
+    try {
+      await invoke('news:open');
+      this.closeQuickActions();
+    } catch (error) {
+      console.error('Could not open news feed:', error);
+      this.quickActionError.set('Could not open the news feed. Please try again.');
+    }
+  }
+
   async readOutTimers(): Promise<void> {
     if (this.quickActionsOverlay) {
       await this.dispatchQuickAction({ action: 'read-out', category: 'timers' });
@@ -2168,6 +2420,210 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     }
   }
 
+  async readOutAgenda(): Promise<void> {
+    if (this.quickActionsOverlay) {
+      await this.dispatchQuickAction({ action: 'read-out', category: 'agenda' });
+      return;
+    }
+    this.closeQuickActions();
+    const generation = await this.replaceSpeechQueue();
+    try {
+      const today = new Date();
+      const todayKey = [
+        today.getFullYear(),
+        String(today.getMonth() + 1).padStart(2, '0'),
+        String(today.getDate()).padStart(2, '0')
+      ].join('-');
+      const events = (await this.calendarStore.getAll())
+        .filter(event => event.date === todayKey && !event.completed)
+        .sort((left, right) => (left.time ?? '').localeCompare(right.time ?? ''));
+      if (events.length === 0) {
+        await this.enqueueSpeech('You have no calendar events or deadlines today.', 4000, false, generation);
+        return;
+      }
+
+      const entries = events.map((event, index) => {
+        const time = event.time
+          ? `at ${new Date(`${event.date}T${event.time}`).toLocaleTimeString([], {
+              hour: 'numeric',
+              minute: '2-digit'
+            })}`
+          : 'all day';
+        return `Event ${index + 1}: ${event.title}, ${time}.`;
+      });
+      await this.speakOutList(`You have ${events.length} items on today's agenda.`, entries, generation);
+    } catch (error) {
+      console.error('Failed to read today’s calendar agenda aloud:', error);
+      if (generation === this.speechQueueGeneration) {
+        this.showBubble('I could not read today’s agenda right now.', 3000);
+      }
+    }
+  }
+
+  async readTopTask(): Promise<void> {
+    if (this.quickActionsOverlay) {
+      await this.dispatchQuickAction({ action: 'task-top' });
+      return;
+    }
+    this.closeQuickActions();
+    try {
+      const priorityRank: Record<Task['priority'], number> = {
+        high: 0,
+        medium: 1,
+        low: 2
+      };
+      const task = (await this.taskStore.getAllTasks())
+        .filter(candidate => !candidate.completed)
+        .sort((left, right) =>
+          priorityRank[left.priority] - priorityRank[right.priority] ||
+          (left.dueDate ?? '9999').localeCompare(right.dueDate ?? '9999') ||
+          left.createdAt.localeCompare(right.createdAt)
+        )[0];
+      await this.enqueueSpeech(
+        task ? `Your top task is: ${task.title}. It has ${task.priority} priority.` :
+          'You have no open tasks. Add one when you are ready.',
+        6000
+      );
+    } catch (error) {
+      console.error('Failed to load the top task:', error);
+      this.showBubble('I could not load your top task. Please try again.', 3000);
+    }
+  }
+
+  async toggleSpeechMute(): Promise<void> {
+    const muted = !this.speech.muted();
+    if (this.quickActionsOverlay) {
+      await this.dispatchQuickAction({ action: 'speech-mute', muted });
+      return;
+    }
+    try {
+      await this.speech.setMuted(muted);
+      this.showBubble(muted ? 'Voice is muted.' : 'Voice is on.', 2500);
+    } catch (error) {
+      console.error('Could not change the voice mute setting:', error);
+      this.showBubble('Could not change the voice setting. Please try again.', 3000);
+    }
+  }
+
+  get hasRunningQuickTimer(): boolean {
+    return this.quickTimers().some(timer => timer.status === 'running');
+  }
+
+  formatQuickTimerRemaining(seconds: number): string {
+    const remaining = Math.max(0, Math.floor(seconds));
+    const hours = Math.floor(remaining / 3600);
+    const minutes = Math.floor((remaining % 3600) / 60);
+    const remainder = remaining % 60;
+    return hours > 0
+      ? `${hours}:${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`
+      : `${minutes}:${String(remainder).padStart(2, '0')}`;
+  }
+
+  async loadQuickTimers(): Promise<void> {
+    this.quickActionError.set('');
+    if (!this.quickActionsOverlay) {
+      this.quickTimers.set(this.timerService.getState());
+      this.quickTimerStatesLoaded.set(true);
+      return;
+    }
+
+    this.quickTimers.set([]);
+    this.quickTimerStatesLoaded.set(false);
+    if (!this.unlistenQuickTimerTick) {
+      this.quickTimerStatesLoaded.set(true);
+      this.quickActionError.set('Could not listen for timer updates. Please try again.');
+      return;
+    }
+    if (this.quickTimerLoadTimeout) clearTimeout(this.quickTimerLoadTimeout);
+    try {
+      await emit('timer-request-state');
+      this.quickTimerLoadTimeout = setTimeout(() => {
+        this.quickTimerLoadTimeout = undefined;
+        if (!this.quickTimerStatesLoaded()) {
+          this.quickTimerStatesLoaded.set(true);
+          this.quickActionError.set('Could not load timers. Please try again.');
+        }
+      }, 1500);
+    } catch (error) {
+      console.error('Could not request the current timer states:', error);
+      this.quickTimerLoadTimeout = undefined;
+      this.quickTimerStatesLoaded.set(true);
+      this.quickActionError.set('Could not load timers. Please try again.');
+    }
+  }
+
+  async controlQuickTimer(
+    timerId: string,
+    control: 'start' | 'pause' | 'resume' | 'reset'
+  ): Promise<void> {
+    await this.sendTimerControl(control, timerId);
+  }
+
+  async controlQuickTimers(control: 'pause-all' | 'reset-all'): Promise<void> {
+    await this.sendTimerControl(control);
+  }
+
+  private async sendTimerControl(
+    control: 'start' | 'pause' | 'resume' | 'reset' | 'pause-all' | 'reset-all',
+    timerId?: string
+  ): Promise<void> {
+    this.quickActionError.set('');
+    if (this.quickActionsOverlay) {
+      try {
+        await emit('quick-action-command', { action: 'timer-control', control, timerId });
+      } catch (error) {
+        console.error('Could not send the timer control command:', error);
+        this.quickActionError.set('Could not control that timer. Please try again.');
+      }
+      return;
+    }
+    this.applyQuickTimerControl(control, timerId);
+  }
+
+  private applyQuickTimerControl(
+    control: 'start' | 'pause' | 'resume' | 'reset' | 'pause-all' | 'reset-all',
+    timerId?: string
+  ): void {
+    if (
+      control === 'start' ||
+      control === 'pause' ||
+      control === 'resume' ||
+      control === 'reset'
+    ) {
+      if (!timerId) throw new Error(`A timer ID is required for ${control}.`);
+      if (!this.timerService.getState().some(timer => timer.id === timerId)) {
+        this.quickActionError.set('That timer is no longer available.');
+        return;
+      }
+      if (control === 'start') this.timerService.start(timerId);
+      else if (control === 'pause') this.timerService.pause(timerId);
+      else if (control === 'resume') this.timerService.resume(timerId);
+      else this.timerService.reset(timerId);
+      this.quickTimers.set(this.timerService.getState());
+      return;
+    }
+
+    const timers = this.timerService.getState();
+    if (control === 'pause-all') {
+      const runningTimers = timers.filter(timer => timer.status === 'running');
+      if (runningTimers.length === 0) {
+        this.showBubble('No timers are running.', 2500);
+        return;
+      }
+      for (const timer of runningTimers) this.timerService.pause(timer.id);
+      this.showBubble('All running timers paused.', 2500);
+    } else {
+      if (timers.length === 0) {
+        this.showBubble('There are no timers to reset.', 2500);
+        return;
+      }
+      for (const timer of timers) this.timerService.reset(timer.id);
+      this.quickTimerConfirmReset.set(false);
+      this.showBubble('All timers were reset.', 2500);
+    }
+    this.quickTimers.set(this.timerService.getState());
+  }
+
   private async speakOutList(
     intro: string,
     entries: string[],
@@ -2188,6 +2644,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
   }
 
   async stopSpeech(): Promise<void> {
+    this.speechRequestMade = true;
     this.speechQueueGeneration += 1;
     this.clearSpeechProgress();
     this.speechPlaybackActive.set(false);
@@ -2271,6 +2728,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
   }
 
   private async replaceSpeechQueue(): Promise<number> {
+    this.speechRequestMade = true;
     this.speechQueueGeneration += 1;
     this.clearSpeechProgress();
     this.speechPlaybackActive.set(false);
@@ -2307,7 +2765,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
 
   selectQuickTimer(minutes: number): void {
     this.quickTimerMinutes = minutes;
-    this.quickTimerLabel = minutes === 25 ? 'Focus session' : 'Short break';
+    this.quickTimerLabel = this.quickTimerName(minutes);
     this.quickTimerLabelMode.set(true);
     this.quickTimerError.set('');
     setTimeout(() => {
@@ -2352,6 +2810,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     if (minutes === 15) return 'Quick focus';
     if (minutes === 25) return 'Focus session';
     if (minutes === 45) return 'Deep work';
+    if (minutes === 50) return 'Deep work sprint';
     return `${minutes}-minute timer`;
   }
 
@@ -2386,6 +2845,8 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
       this.quickTaskError.set('');
       this.quickTaskAddMode.set(false);
       this.quickTaskCompleteMode.set(false);
+      this.quickTaskDeleteMode.set(false);
+      this.quickTaskConfirmClear.set(false);
       this.quickTaskMode.set(true);
     } catch (error) {
       console.error('Failed to load tasks for the Tasks menu:', error);
@@ -2409,6 +2870,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.quickTaskError.set('');
     this.quickTaskAddMode.set(false);
     this.quickTaskCompleteMode.set(true);
+    this.quickTaskDeleteMode.set(false);
     try {
       this.quickTasks.set(await this.taskStore.getAllTasks());
     } catch (error) {
@@ -2480,6 +2942,42 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     }
   }
 
+  async deleteQuickTask(task: Task): Promise<void> {
+    this.quickTaskError.set('');
+    try {
+      await this.taskStore.deleteTask(task.id);
+      this.quickTasks.update(tasks => tasks.filter(current => current.id !== task.id));
+    } catch (error) {
+      console.error('Failed to delete a task from Quick Actions:', error);
+      this.quickTaskError.set('Could not delete that task. Please try again.');
+      return;
+    }
+    try {
+      await emit('tasks-updated');
+    } catch (error) {
+      console.error('Task was deleted, but other windows were not notified:', error);
+    }
+  }
+
+  async clearCompletedQuickTasks(): Promise<void> {
+    this.quickTaskError.set('');
+    try {
+      const tasks = await this.taskStore.getAllTasks();
+      await this.taskStore.saveAllTasks(tasks.filter(task => !task.completed));
+      this.quickTasks.update(tasks => tasks.filter(task => !task.completed));
+      this.quickTaskConfirmClear.set(false);
+    } catch (error) {
+      console.error('Failed to clear completed tasks from Quick Actions:', error);
+      this.quickTaskError.set('Could not clear completed tasks. Please try again.');
+      return;
+    }
+    try {
+      await emit('tasks-updated');
+    } catch (error) {
+      console.error('Completed tasks were cleared, but other windows were not notified:', error);
+    }
+  }
+
   private async dispatchQuickAction(command: QuickActionCommand): Promise<void> {
     this.quickActionError.set('');
     try {
@@ -2503,13 +3001,39 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
         }
         void this.enqueueSpeech(`Your ${command.label} timer has started.`, 3000);
         return;
+      case 'timer-control':
+        this.applyQuickTimerControl(command.control, command.timerId);
+        return;
       case 'motivate':
         await this.speakMotivationalContent(command.content);
+        return;
+      case 'motivation-replay':
+        await this.replayMotivationalContent();
+        return;
+      case 'motivation-save':
+        await this.saveMotivationalContent();
+        return;
+      case 'task-top':
+        await this.readTopTask();
         return;
       case 'read-out':
         if (command.category === 'tasks') await this.readOutTasks();
         else if (command.category === 'timers') await this.readOutTimers();
-        else await this.readOutReminders();
+        else if (command.category === 'reminders') await this.readOutReminders();
+        else if (command.category === 'news') await this.readOutNews();
+        else await this.readOutAgenda();
+        return;
+      case 'news-article':
+        await this.readNewsArticle(command.article);
+        return;
+      case 'speech-mute':
+        try {
+          await this.speech.setMuted(command.muted);
+          this.showBubble(command.muted ? 'Voice is muted.' : 'Voice is on.', 2500);
+        } catch (error) {
+          console.error('Could not change the voice mute setting:', error);
+          this.showBubble('Could not change the voice setting. Please try again.', 3000);
+        }
         return;
       case 'reminder-added':
         this.showBubble(`I’ll remind you: ${command.title}`, 3000);
@@ -2540,26 +3064,35 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
 
   private async speakMotivationalContent(content: 'quote' | 'story'): Promise<void> {
     this.closeQuickActions();
+    const generation = await this.replaceSpeechQueue();
     try {
       if (content === 'story') {
         const story = await this.motivationalStories.next();
+        if (generation !== this.speechQueueGeneration) return;
         if (!story) {
           this.showBubble('I could not find an interesting story right now.', 4000);
           return;
         }
         const takeaway = story.takeaway ? ` The takeaway: ${story.takeaway}` : '';
+        this.lastMotivationalContent = {
+          title: story.title,
+          text: `${story.story}${takeaway}`
+        };
         const speech = `${story.title}. ${story.story}${takeaway}`;
-        await this.enqueueSpeech(speech, 120000);
+        await this.enqueueSpeech(speech, 120000, false, generation);
         return;
       }
 
       const quote = await this.motivationalQuotes.next();
+      if (generation !== this.speechQueueGeneration) return;
       if (!quote) {
         this.showBubble('I could not find a motivational quote right now.', 4000);
         return;
       }
-      await this.enqueueSpeech(quote.text, 4000);
+      this.lastMotivationalContent = { title: '', text: quote.text };
+      await this.enqueueSpeech(quote.text, 4000, false, generation);
     } catch (error) {
+      if (generation !== this.speechQueueGeneration) return;
       console.error('Failed to load motivational content:', error);
       const contentLabel = content === 'story' ? 'story' : 'quote';
       this.showBubble(`I could not load a motivational ${contentLabel} right now.`, 4000);
@@ -3099,6 +3632,8 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
 
     this.unlistenTimerCommand?.();
     this.unlistenTimerRequestState?.();
+    this.unlistenQuickTimerTick?.();
+    if (this.quickTimerLoadTimeout) clearTimeout(this.quickTimerLoadTimeout);
     this.unlistenQuickActionCommand?.();
     this.unlistenSoundsToggled?.();
     this.unlistenPetBodyColorChanged?.();

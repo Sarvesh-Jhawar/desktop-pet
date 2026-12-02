@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ClipboardStashService } from '../../core/clipboard-stash.service';
 import type { ClipboardStashSlot } from '../../core/clipboard-stash.service';
@@ -11,15 +11,35 @@ import { Settings } from '../settings/settings';
 import { TaskList } from '../task-list/task-list';
 import { Timer } from '../timer/timer';
 import { HealthSettings } from '../health/health-settings';
+import { NewsFeedComponent } from '../news/news-feed';
 import { CalendarView } from './calendar-view';
-import { isDesktopRuntime } from '../../core/desktop-bridge';
+import { isDesktopRuntime, load } from '../../core/desktop-bridge';
+import { ContributionService, DailyContribution } from '../../core/contribution.service';
+import { TaskStoreService } from '../../core/task-store.service';
+
+interface HeatmapCell {
+  date: string;
+  label: string;
+  tasks: number;
+  focusSessions: number;
+  total: number;
+  intensity: number;
+  outside: boolean;
+}
+
+interface HeatmapMonth {
+  name: string;
+  column: number;
+}
 
 type DashboardTab =
+  | 'home'
   | 'tasks'
   | 'timers'
   | 'reminders'
   | 'calendar'
   | 'health'
+  | 'news'
   | 'notes'
   | 'stash'
   | 'settings';
@@ -27,16 +47,33 @@ type DashboardTab =
 @Component({
   selector: 'app-dashboard',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule, TaskList, Timer, Reminders, CalendarView, HealthSettings, Settings],
+  imports: [FormsModule, TaskList, Timer, Reminders, CalendarView, HealthSettings, NewsFeedComponent, Settings],
   templateUrl: './dashboard.html',
   styleUrl: './dashboard.css'
 })
-export class Dashboard {
-  activeTab = signal<DashboardTab>('tasks');
+export class Dashboard implements OnInit {
+  activeTab = signal<DashboardTab>('home');
 
   readonly notesService = inject(NotesService);
 
   readonly clipboardStash = inject(ClipboardStashService);
+
+  private readonly contributions = inject(ContributionService);
+  private readonly taskStore = inject(TaskStoreService);
+
+  readonly selectedYear = signal(new Date().getFullYear());
+  readonly availableYears = signal<number[]>([]);
+  readonly heatmapCells = signal<HeatmapCell[]>([]);
+  readonly heatmapMonths = signal<HeatmapMonth[]>([]);
+  readonly activeDays = signal(0);
+  readonly totalContributions = signal(0);
+  readonly completedTasks = signal(0);
+  readonly openTasks = signal(0);
+  readonly focusSessions = signal(0);
+  readonly todayContributions = signal(0);
+  readonly profileName = signal('Sarvesh');
+  readonly profileNameDraft = signal('Sarvesh');
+  readonly profileStatus = signal('');
 
   private readonly sound = inject(SoundService);
 
@@ -52,9 +89,179 @@ export class Dashboard {
 
   stashStatus = signal('');
 
+  async ngOnInit(): Promise<void> {
+    await this.loadProfile();
+    await this.refreshContributions();
+  }
+
+  async loadProfile(): Promise<void> {
+    try {
+      const store = await load('settings.json', { autoSave: false });
+      const savedName = await store.get<unknown>('userName');
+      const name =
+        typeof savedName === 'string' && savedName.trim()
+          ? savedName.trim()
+          : 'Sarvesh';
+      this.profileName.set(name);
+      this.profileNameDraft.set(name);
+    } catch (error) {
+      console.error('Failed to load the dashboard profile:', error);
+    }
+  }
+
+  async saveProfileName(): Promise<void> {
+    const name = this.profileNameDraft().trim();
+    if (!name) {
+      this.profileStatus.set('Enter a name to personalize your home page.');
+      return;
+    }
+    try {
+      const store = await load('settings.json', { autoSave: false });
+      await store.set('userName', name);
+      await store.save();
+      this.profileName.set(name);
+      this.profileStatus.set('Profile name saved.');
+    } catch (error) {
+      console.error('Failed to save the dashboard profile:', error);
+      this.profileStatus.set('Could not save the profile name.');
+    }
+  }
+
+  async refreshContributions(): Promise<void> {
+    const tasks = await this.taskStore.getAllTasks();
+    this.completedTasks.set(tasks.filter(task => task.completed).length);
+    this.openTasks.set(tasks.filter(task => !task.completed).length);
+    await Promise.all(
+      tasks
+        .filter(task => task.completed && task.completedAt)
+        .map(task =>
+          this.contributions.recordTask(
+            task.id,
+            new Date(task.completedAt as string)
+          )
+        )
+    );
+    const years = await this.contributions.getRecordedYears();
+    this.availableYears.set(years);
+    if (years.length > 0 && !years.includes(this.selectedYear())) {
+      this.selectedYear.set(years[0]);
+    }
+    await this.loadHeatmap();
+  }
+
+  async selectContributionYear(year: number): Promise<void> {
+    if (!this.availableYears().includes(year)) return;
+    this.selectedYear.set(year);
+    await this.loadHeatmap();
+  }
+
+  isMonthStartWeek(cellIndex: number): boolean {
+    const weekColumn = Math.floor(cellIndex / 7);
+    return this.heatmapMonths().some(month => month.column === weekColumn);
+  }
+
+  private async loadHeatmap(): Promise<void> {
+    const year = this.selectedYear();
+    const daily = await this.contributions.getDailyContributions(year);
+    const entries = await this.contributions.getEntries();
+    this.focusSessions.set(
+      entries.filter(entry => entry.type === 'focus').length
+    );
+    const todayKey = this.toDateKey(new Date());
+    const today = daily.find(day => day.date === todayKey);
+    this.todayContributions.set(today?.total ?? 0);
+    const byDate = new Map(daily.map(day => [day.date, day]));
+    const cells: HeatmapCell[] = [];
+    const firstDay = new Date(year, 0, 1);
+    const gridStart = new Date(year, 0, 1 - firstDay.getDay());
+    const months: HeatmapMonth[] = [];
+
+    for (let month = 0; month < 12; month += 1) {
+      const firstOfMonth = new Date(year, month, 1);
+      const column = Math.floor(
+        (firstOfMonth.getTime() - gridStart.getTime()) / (7 * 86_400_000)
+      );
+      months.push({
+        name: firstOfMonth.toLocaleDateString(undefined, { month: 'short' }),
+        column
+      });
+    }
+
+    for (let index = 0; index < 371; index += 1) {
+      const date = new Date(
+        gridStart.getFullYear(),
+        gridStart.getMonth(),
+        gridStart.getDate() + index
+      );
+      if (date.getFullYear() !== year) {
+        cells.push(this.emptyHeatmapCell(true));
+        continue;
+      }
+      const key = this.toDateKey(date);
+      const day = byDate.get(key) ?? {
+        date: key,
+        tasks: 0,
+        focusSessions: 0,
+        total: 0
+      } satisfies DailyContribution;
+      cells.push({
+        date: key,
+        label: `${date.toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric'
+        })} — ${day.tasks} task${day.tasks === 1 ? '' : 's'}, ${day.focusSessions} focus session${day.focusSessions === 1 ? '' : 's'}`,
+        tasks: day.tasks,
+        focusSessions: day.focusSessions,
+        total: day.total,
+        intensity: this.getIntensity(day.total),
+        outside: false
+      });
+    }
+
+    this.heatmapCells.set(cells);
+    this.heatmapMonths.set(months);
+    this.activeDays.set(daily.filter(day => day.total > 0).length);
+    this.totalContributions.set(
+      daily.reduce((total, day) => total + day.total, 0)
+    );
+  }
+
+  private emptyHeatmapCell(outside: boolean): HeatmapCell {
+    return {
+      date: '',
+      label: '',
+      tasks: 0,
+      focusSessions: 0,
+      total: 0,
+      intensity: 0,
+      outside
+    };
+  }
+
+  private getIntensity(total: number): number {
+    if (total === 0) return 0;
+    if (total <= 1) return 1;
+    if (total <= 3) return 2;
+    if (total <= 5) return 3;
+    return 4;
+  }
+
+  private daysInYear(year: number): number {
+    return (new Date(year + 1, 0, 1).getTime() - new Date(year, 0, 1).getTime()) / 86_400_000;
+  }
+
+  private toDateKey(date: Date): string {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+
   selectTab(tab: DashboardTab): void {
     this.activeTab.set(tab);
     if (tab === 'notes') void this.notesService.refreshExportFiles();
+    if (tab === 'home') void this.refreshContributions();
   }
 
   createNote(): void {

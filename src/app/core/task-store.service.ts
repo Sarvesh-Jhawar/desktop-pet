@@ -1,13 +1,15 @@
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import { load, Store } from './desktop-bridge';
 import { v4 as uuidv4 } from 'uuid';
 import { Task } from '../shared/task.model';
+import { ContributionService } from './contribution.service';
 
 const TASKS_KEY = 'tasks';
 const LEGACY_TEST_TASK_TITLE = 'Test task from Phase 2 Step 1';
 
 @Injectable({ providedIn: 'root' })
 export class TaskStoreService {
+  private readonly contributions = inject(ContributionService);
   private store?: Store;
 
   private async getStore(refresh = false): Promise<Store> {
@@ -64,6 +66,7 @@ async deleteTask(id: string): Promise<void> {
   const tasks = await this.getAllTasks();
   const filtered = tasks.filter((t) => t.id !== id);
   await this.saveAllTasks(filtered);
+  await this.contributions.removeTask(id);
 }
 
 async toggleComplete(id: string): Promise<Task | null> {
@@ -71,6 +74,16 @@ async toggleComplete(id: string): Promise<Task | null> {
   const task = tasks.find((t) => t.id === id);
   if (!task) return null;
 
-  return this.updateTask(id, { completed: !task.completed });
+  const completed = !task.completed;
+  const updated = await this.updateTask(id, {
+    completed,
+    completedAt: completed ? new Date().toISOString() : undefined
+  });
+  if (completed) {
+    await this.contributions.recordTask(id);
+  } else {
+    await this.contributions.removeTask(id);
+  }
+  return updated;
 }
 }

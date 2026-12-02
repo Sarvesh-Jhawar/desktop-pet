@@ -151,7 +151,24 @@
 
   <section class="speech-controls" aria-labelledby="speech-heading">
     <h2 id="speech-heading">Voice</h2>
+    <label class="speech-model-select">
+      Voice model
+      <select
+        aria-label="Voice model"
+        [value]="speech.model()"
+        (change)="changeSpeechModel($event)"
+      >
+        <option value="kokoro">Kokoro (current)</option>
+        <option value="en_GB-alba-medium">Piper — Alba (UK English, medium)</option>
+        <option value="en_US-amy-medium">Piper — Amy (US English, medium)</option>
+        <option value="linnet-female">Linnet — Female (US English)</option>
+        <option value="linnet-male">Linnet — Male (US English)</option>
+      </select>
+    </label>
     <div class="speech-actions">
+      <button type="button" (click)="toggleVoiceOutput()">
+        {{ speech.muted() ? 'Turn voice on' : 'Mute voice' }}
+      </button>
       <button type="button" class="btn-primary" (click)="testVoice()">
         Test Voice
       </button>
@@ -162,6 +179,9 @@
     }
     @if (speech.errorMessage()) {
       <p class="speech-error" role="alert">{{ speech.errorMessage() }}</p>
+    }
+    @if (voiceSettingError()) {
+      <p class="speech-error" role="alert">{{ voiceSettingError() }}</p>
     }
   </section>
 

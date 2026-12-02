@@ -11,6 +11,7 @@ export const routes: Routes = [
 	{ path: '', component: Pet },
 	{ path: 'quick-actions', component: Pet },
 	{ path: 'dashboard', component: Dashboard },
+	{ path: 'news', loadComponent: () => import('./features/news/news-feed').then(m => m.NewsFeedComponent) },
 	{ path: 'settings', component: Settings },
 	{ path: 'tasks', component: TaskList },
 	{ path: 'timer', component: Timer },

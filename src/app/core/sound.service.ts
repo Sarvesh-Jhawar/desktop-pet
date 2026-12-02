@@ -38,16 +38,16 @@ const WHEEL_HOVER_COOLDOWN_MS = 70;
 
 @Injectable({ providedIn: 'root' })
 export class SoundService {
-  private enabled = false;
+  private enabled = true;
   private lastWheelHoverAt = Number.NEGATIVE_INFINITY;
   private readonly cache = new Map<SoundEvent, HTMLAudioElement>();
 
   async init(): Promise<void> {
     try {
       const store = await load('settings.json', { autoSave: false });
-      this.enabled = (await store.get<boolean>('soundsEnabled')) ?? false;
+      this.enabled = (await store.get<boolean>('soundsEnabled')) ?? true;
     } catch (error) {
-      this.enabled = false;
+      this.enabled = true;
       console.error('Failed to load sound setting:', error);
     }
   }

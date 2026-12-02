@@ -97,7 +97,9 @@ canvas {
 }
 
 .quick-action-wheel.quick-stash-open,
-.quick-action-wheel.quick-notes-open {
+.quick-action-wheel.quick-notes-open,
+.quick-action-wheel.quick-task-open,
+.quick-action-wheel.quick-timer-open {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 14px;
@@ -106,7 +108,8 @@ canvas {
 }
 
 .quick-action-wheel.quick-stash-open .quick-action-close,
-.quick-action-wheel.quick-notes-open .quick-action-close {
+.quick-action-wheel.quick-notes-open .quick-action-close,
+.quick-action-wheel.quick-timer-open .quick-action-close {
   top: 5px;
   right: 5px;
   left: auto;
@@ -355,10 +358,9 @@ canvas {
 .quick-wheel-sub-action {
   position: absolute;
   box-sizing: border-box;
-  min-width: 60px;
-  max-width: 84px;
-  min-height: 30px;
-  padding: 6px 9px;
+  width: 76px;
+  min-height: 32px;
+  padding: 5px 7px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
   background: #12161e;
@@ -373,23 +375,35 @@ canvas {
 }
 
 .quick-wheel-sub-action:nth-child(1),
-.quick-wheel-sub-action:nth-child(3) {
+.quick-wheel-sub-action:nth-child(4) {
   left: 50%;
   transform: translateX(-50%);
 }
 
 .quick-wheel-sub-action:nth-child(1) {
-  top: 3px;
+  top: 0;
 }
 
 .quick-wheel-sub-action:nth-child(2) {
-  top: 50%;
+  top: 28%;
   right: 0;
   transform: translateY(-50%);
 }
 
 .quick-wheel-sub-action:nth-child(3) {
-  bottom: 3px;
+  right: 0;
+  bottom: 28%;
+  transform: translateY(50%);
+}
+
+.quick-wheel-sub-action:nth-child(4) {
+  bottom: 0;
+}
+
+.quick-wheel-sub-action:nth-child(5) {
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
 }
 
 .quick-wheel-sub-action:hover,
@@ -712,6 +726,60 @@ canvas {
 .quick-timer-menu strong {
   margin-bottom: 2px;
   font-size: 14px;
+}
+
+.quick-timer-help {
+  margin: 0;
+  color: #cbd5e1;
+  font: 400 10px / 1.25 Arial, sans-serif;
+}
+
+.quick-timer-list {
+  display: flex;
+  max-height: 82px;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.quick-timer-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 4px;
+  align-items: center;
+  padding: 3px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.quick-timer-info {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  text-align: left;
+}
+
+.quick-timer-info strong,
+.quick-timer-info span {
+  overflow: hidden;
+  margin: 0;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-timer-info span {
+  color: #cbd5e1;
+  font-weight: 400;
+}
+
+.quick-timer-menu .quick-timer-row button {
+  min-height: 25px;
+  padding: 4px 5px;
+}
+
+.quick-timer-menu button:disabled {
+  opacity: 0.5;
 }
 
 .quick-timer-label-form {

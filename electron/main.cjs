@@ -11,6 +11,7 @@ const stores = new Map();
 const QUICK_ACTIONS_WINDOW_SIZE = 240;
 let petWindow;
 let dashboardWindow;
+let newsWindow;
 let quickActionsWindow;
 let quickActionsWindowLoad;
 let tray;
@@ -118,6 +119,30 @@ async function createDashboard() {
   });
   await loadAppRoute(dashboardWindow, 'dashboard');
   dashboardWindow.show();
+}
+
+async function createNewsWindow() {
+  if (newsWindow && !newsWindow.isDestroyed()) {
+    newsWindow.show();
+    newsWindow.focus();
+    return;
+  }
+  newsWindow = createPreloadWindow({
+    title: "Milly - Today's News",
+    width: 800,
+    height: 720,
+    show: false,
+    resizable: true,
+    frame: true
+  });
+  newsWindow.on('close', event => {
+    if (!app.isQuitting) {
+      event.preventDefault();
+      newsWindow.hide();
+    }
+  });
+  await loadAppRoute(newsWindow, 'news');
+  newsWindow.show();
 }
 
 async function createPet() {
@@ -514,6 +539,28 @@ function configureIpc() {
   });
 
   ipcMain.handle('open_dashboard', () => createDashboard());
+  ipcMain.handle('news:open', () => createNewsWindow());
+  ipcMain.handle('news:fetch', async (_event, { query, topic } = {}) => {
+    let url;
+    const params = { hl: 'en-IN', gl: 'IN', ceid: 'IN:en' };
+    if (topic !== undefined) {
+      const topics = ['ALL', 'TECHNOLOGY', 'BUSINESS', 'NATION', 'WORLD',
+        'SPORTS', 'SCIENCE', 'ENTERTAINMENT', 'HEALTH'];
+      if (!topics.includes(topic)) throw new Error('Invalid news topic.');
+      const path = topic === 'ALL' ? '/rss' : `/rss/headlines/section/topic/${topic}`;
+      url = new URL(path, 'https://news.google.com');
+      url.search = new URLSearchParams(params).toString();
+    } else {
+      if (typeof query !== 'string' || !query.trim() || query.length > 2000) {
+        throw new Error('Invalid news search query.');
+      }
+      url = new URL('https://news.google.com/rss/search');
+      url.search = new URLSearchParams({ q: query, ...params }).toString();
+    }
+    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error(`News fetch failed: ${response.status}`);
+    return response.text();
+  });
   ipcMain.handle('quick-actions:open', (event, args) => {
     if (currentWindow(event) !== petWindow) {
       throw new Error('Only the pet window can open Quick Actions.');
@@ -568,7 +615,8 @@ function configureIpc() {
     if (!Notification.isSupported()) throw new Error('Desktop notifications are unavailable.');
     new Notification({ title, body }).show();
   });
-  ipcMain.handle('speech_speak', (_event, { text }) => startSpeech(text));
+  ipcMain.handle('speech_speak', (_event, { text, model }) => startSpeech(text, model));
+  ipcMain.handle('speech_warm', (_event, { model } = {}) => warmSpeech(model));
   ipcMain.handle('speech_stop', () => stopSpeech());
   ipcMain.handle('speech_is_speaking', () => speechSpeaking);
 }
@@ -594,13 +642,7 @@ function engineCommand() {
   return { command: python, args: [script] };
 }
 
-function startSpeech(text) {
-  if (typeof text !== 'string' || !text.trim() || [...text.trim()].length > 4000) {
-    throw new Error('Speech text must contain 1 to 4000 characters.');
-  }
-  const id = ++speechRequestId;
-  activeSpeechId = id;
-  speechSpeaking = true;
+function ensureSpeechProcess() {
   if (!speechProcess) {
     const { command, args } = engineCommand();
     const modelDir = app.isPackaged
@@ -614,7 +656,7 @@ function startSpeech(text) {
     lines.on('line', line => {
       try {
         const event = JSON.parse(line);
-        if (event.request_id === activeSpeechId) {
+        if (event.request_id === undefined || event.request_id === activeSpeechId) {
           if (['finished', 'stopped', 'error'].includes(event.status)) speechSpeaking = false;
           emitToWindows('speech-event', event);
         }
@@ -631,13 +673,50 @@ function startSpeech(text) {
         message: error.message
       });
     });
-    speechProcess.on('exit', () => {
+    speechProcess.on('exit', (code, signal) => {
       speechSpeaking = false;
       speechProcess = undefined;
+      if (activeSpeechId !== undefined) {
+        emitToWindows('speech-event', {
+          status: 'error',
+          request_id: activeSpeechId,
+          message: `The local speech engine exited unexpectedly${code !== null ? ` (code ${code})` : signal ? ` (${signal})` : ''}.`
+        });
+      }
     });
   }
+}
 
-  speechProcess.stdin.write(`${JSON.stringify({ type: 'speak', request_id: id, text: text.trim() })}\n`);
+function normalizeSpeechModel(model = 'kokoro') {
+  if (model === 'piper') return 'en_GB-alba-medium';
+  if (!['kokoro', 'en_GB-alba-medium', 'en_US-amy-medium', 'linnet-female', 'linnet-male'].includes(model)) {
+    throw new Error('Unsupported speech model.');
+  }
+  return model;
+}
+
+function warmSpeech(model) {
+  model = normalizeSpeechModel(model);
+  ensureSpeechProcess();
+  speechProcess.stdin.write(`${JSON.stringify({ type: 'warm', model })}\n`);
+  return true;
+}
+
+function startSpeech(text, model = 'kokoro') {
+  if (typeof text !== 'string' || !text.trim() || [...text.trim()].length > 4000) {
+    throw new Error('Speech text must contain 1 to 4000 characters.');
+  }
+  model = normalizeSpeechModel(model);
+  const id = ++speechRequestId;
+  activeSpeechId = id;
+  speechSpeaking = true;
+  ensureSpeechProcess();
+  speechProcess.stdin.write(`${JSON.stringify({
+    type: 'speak',
+    request_id: id,
+    text: text.trim(),
+    model
+  })}\n`);
   return id;
 }
 

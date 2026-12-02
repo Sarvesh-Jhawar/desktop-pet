@@ -9,6 +9,7 @@ Desktop Pet is an Angular desktop companion application with an Electron shell. 
 - Task and reminder management
 - Focus timer and productivity tracking
 - Random motivational quotes and inspirational mini-stories
+- Today's Google News headlines by topic in the dashboard, with the five latest read aloud from the quick menu
 - Pet behavior responses
 - Speech synthesis with sentence navigation and an expandable dialogue bubble
 - Frameless transparent pet window, always-on-top behavior, system tray, notifications, and autostart using Electron
@@ -114,6 +115,7 @@ npm test
 - Electron is the active desktop shell. The legacy `src-tauri/` directory remains in the repository for reference but is no longer used by the desktop start scripts.
 - The Electron shell uses a restricted preload bridge for IPC; Node.js integration is disabled in Angular renderer windows.
 - `npm run electron` launches the pet and starts an Angular dev server on port 4200 if one is not already available.
+- News topics and today's headlines are stored locally. News searches (up to the first eight topics) are sent to Google News; browser preview may be blocked by CORS, while Electron fetches the feed through its main process.
 
 ## License
 

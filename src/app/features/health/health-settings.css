@@ -1,5 +1,6 @@
 :host {
   display: block;
+  color-scheme: dark;
 }
 
 .health-card {
@@ -8,9 +9,25 @@
   padding: 24px;
   border: 1px solid var(--border-subtle);
   border-radius: 20px;
-  background: var(--bg-surface, rgba(255, 255, 255, 0.72));
-  color: var(--text-primary);
-  box-shadow: 0 12px 34px rgba(27, 37, 56, 0.08);
+  background: #1e1c2d !important;
+  color: #f2f0f7 !important;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.35);
+}
+
+.health-card h2,
+.health-card h3,
+.health-card strong,
+.health-card p,
+.health-card span,
+.health-card small {
+  color: #f2f0f7;
+}
+
+.health-card .health-toggle small,
+.health-card .cadence-control,
+.health-card .progress-pill small,
+.health-card .today-label {
+  color: #b4b0c5;
 }
 
 .health-header {
@@ -42,7 +59,7 @@ h2 {
 .today-label {
   padding: 7px 12px;
   border-radius: 999px;
-  background: rgba(83, 151, 222, 0.12);
+  background: rgba(139, 92, 246, 0.16);
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 700;
@@ -140,16 +157,18 @@ h2 {
   padding: 8px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  background: var(--bg-base);
+  background: #15141f;
   color: var(--text-primary);
   font: inherit;
+  color-scheme: dark;
 }
 
 .daily-progress {
   align-self: start;
   padding: 18px;
   border-radius: 16px;
-  background: rgba(110, 160, 200, 0.09);
+  background: rgba(139, 92, 246, 0.12) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .daily-progress h3 {
@@ -169,7 +188,8 @@ h2 {
   min-height: 42px;
   padding: 7px 11px;
   border-radius: 12px;
-  background: var(--bg-base, #fff);
+  background: #15141f !important;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .progress-pill > span {

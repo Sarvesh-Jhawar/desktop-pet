@@ -1,5 +1,8 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
 import { Dashboard } from './dashboard';
+import { ContributionService } from '../../core/contribution.service';
+import { NewsService } from '../../core/news.service';
 
 describe('Dashboard Notes and Stash sections', () => {
   let component: Dashboard;
@@ -53,6 +56,25 @@ describe('Dashboard Notes and Stash sections', () => {
     );
   });
 
+  it('opens the news feed from the dashboard and can read an article', () => {
+    localStorage.setItem('milly.news.items.v1', JSON.stringify([{
+      id: 'news-1', title: 'News from the dashboard', source: 'Example',
+      topic: 'AI', pubDate: new Date().toISOString(), spoken: false
+    }]));
+    fixture.detectChanges();
+    const buttons = Array.from(fixture.nativeElement.querySelectorAll('.dashboard-tabs button')) as HTMLButtonElement[];
+    buttons.find(button => button.textContent?.trim() === 'News')!.click();
+    fixture.detectChanges();
+
+    expect(component.activeTab()).toBe('news');
+    expect(fixture.nativeElement.querySelector('app-news-feed h2').textContent).toContain("Today's News");
+    expect(fixture.nativeElement.querySelector('.news-card').textContent).toContain('News from the dashboard');
+    expect(fixture.nativeElement.querySelector('app-news-feed a')).toBeNull();
+    const read = vi.spyOn(TestBed.inject(NewsService), 'readArticle').mockResolvedValue();
+    (fixture.nativeElement.querySelector('.news-card button') as HTMLButtonElement).click();
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ id: 'news-1' }));
+  });
+
   it('shows every exported note file rather than only the newest one', () => {
     component.activeTab.set('notes');
     component.notesService.exportFiles.set([
@@ -66,5 +88,27 @@ describe('Dashboard Notes and Stash sections', () => {
     ) as NodeListOf<HTMLElement>;
     const files = Array.from(fileElements).map((element) => element.textContent?.trim());
     expect(files).toEqual(['meeting.md', 'shopping.txt']);
+  });
+
+  it('shows the activity heatmap card and empty guidance before activity exists', () => {
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector('#activity-heading')?.textContent
+    ).toContain('Daily momentum');
+    expect(
+      fixture.nativeElement.querySelector('.activity-empty')?.textContent
+    ).toContain('Complete a task');
+  });
+
+  it('renders a continuous GitHub-style yearly grid', async () => {
+    const contributions = TestBed.inject(ContributionService);
+    await contributions.recordTask('test-task', new Date(2026, 10, 21));
+    await component.refreshContributions();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(fixture.nativeElement.querySelectorAll('.activity-cell').length).toBe(371);
+    expect(fixture.nativeElement.querySelectorAll('.month-labels span').length).toBe(12);
   });
 });

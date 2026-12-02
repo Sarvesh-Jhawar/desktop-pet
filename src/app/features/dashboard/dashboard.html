@@ -8,11 +8,13 @@
   </header>
 
   <nav class="dashboard-tabs" aria-label="Dashboard sections">
+    <button [class.active]="activeTab() === 'home'" (click)="selectTab('home')">Home</button>
     <button [class.active]="activeTab() === 'tasks'" (click)="selectTab('tasks')">Tasks</button>
     <button [class.active]="activeTab() === 'timers'" (click)="selectTab('timers')">Timers</button>
     <button [class.active]="activeTab() === 'reminders'" (click)="selectTab('reminders')">Reminders</button>
     <button [class.active]="activeTab() === 'calendar'" (click)="selectTab('calendar')">Calendar</button>
     <button [class.active]="activeTab() === 'health'" (click)="selectTab('health')">Health</button>
+    <button [class.active]="activeTab() === 'news'" (click)="selectTab('news')">News</button>
     <button [class.active]="activeTab() === 'notes'" (click)="selectTab('notes')">Notes</button>
     <button [class.active]="activeTab() === 'stash'" (click)="selectTab('stash')">Stash</button>
     <button [class.active]="activeTab() === 'settings'" (click)="selectTab('settings')">Settings</button>
@@ -20,11 +22,132 @@
 
   <section class="dashboard-content">
     @switch (activeTab()) {
+      @case ('home') {
+        <section class="home-page" aria-labelledby="home-heading">
+          <header class="home-welcome">
+            <div>
+              <p class="eyebrow">{{ todayContributions() > 0 ? 'Momentum is building' : 'Ready when you are' }}</p>
+              <h2 id="home-heading">Welcome back, {{ profileName() }}</h2>
+              <p>Here is how your tasks and focus sessions are adding up.</p>
+            </div>
+            <label class="profile-name-field">
+              <span>Your name</span>
+              <span class="profile-name-actions">
+                <input
+                  type="text"
+                  maxlength="40"
+                  [ngModel]="profileNameDraft()"
+                  (ngModelChange)="profileNameDraft.set($event)"
+                  aria-label="Your name"
+                />
+                <button type="button" (click)="saveProfileName()">Save</button>
+              </span>
+            </label>
+          </header>
+          @if (profileStatus()) {
+            <p class="home-profile-status">{{ profileStatus() }}</p>
+          }
+
+          <div class="home-stats" aria-label="Progress summary">
+            <article>
+              <strong>{{ completedTasks() }}</strong>
+              <span>Tasks completed</span>
+            </article>
+            <article>
+              <strong>{{ openTasks() }}</strong>
+              <span>Tasks open</span>
+            </article>
+            <article>
+              <strong>{{ focusSessions() }}</strong>
+              <span>Focus sessions</span>
+            </article>
+            <article>
+              <strong>{{ todayContributions() }}</strong>
+              <span>Contributions today</span>
+            </article>
+          </div>
+
+          <section class="activity-card" aria-labelledby="activity-heading">
+            <header class="activity-heading">
+              <div>
+                <p class="eyebrow">Tasks and focus</p>
+                <h2 id="activity-heading">Daily momentum</h2>
+              </div>
+              <div class="activity-controls">
+                <button type="button" class="activity-refresh" (click)="refreshContributions()">Refresh</button>
+                @if (availableYears().length > 0) {
+                  <label>
+                    <span class="visually-hidden">Contribution year</span>
+                    <select
+                      [ngModel]="selectedYear()"
+                      (ngModelChange)="selectContributionYear(+$event)"
+                      aria-label="Contribution year"
+                    >
+                      @for (year of availableYears(); track year) {
+                        <option [ngValue]="year">{{ year }}</option>
+                      }
+                    </select>
+                  </label>
+                }
+              </div>
+            </header>
+
+            @if (availableYears().length > 0) {
+              <div class="activity-summary">
+                <strong>{{ totalContributions() }}</strong>
+                <span>contributions · {{ activeDays() }} active days</span>
+              </div>
+              <div class="github-activity-grid" role="img" [attr.aria-label]="selectedYear() + ' task and focus activity heatmap'">
+                <div class="weekday-labels" aria-hidden="true">
+                  <span></span>
+                  <span>Mon</span>
+                  <span></span>
+                  <span>Wed</span>
+                  <span></span>
+                  <span>Fri</span>
+                  <span></span>
+                </div>
+                <div class="github-activity-main">
+                  <div class="month-labels" aria-hidden="true">
+                    @for (month of heatmapMonths(); track month.name) {
+                      <span [style.grid-column]="month.column + 1">{{ month.name }}</span>
+                    }
+                  </div>
+                  <div class="activity-grid">
+                    @for (cell of heatmapCells(); track $index) {
+                      <span
+                        class="activity-cell"
+                        [class.outside]="cell.outside"
+                        [class.month-start]="isMonthStartWeek($index)"
+                        [attr.data-intensity]="cell.intensity"
+                        [attr.title]="cell.label"
+                        [attr.aria-label]="cell.label"
+                      ></span>
+                    }
+                  </div>
+                </div>
+              </div>
+              <div class="activity-legend" aria-label="Activity intensity">
+                <span>Less</span>
+                <i data-intensity="0"></i>
+                <i data-intensity="1"></i>
+                <i data-intensity="2"></i>
+                <i data-intensity="3"></i>
+                <i data-intensity="4"></i>
+                <span>More</span>
+              </div>
+            } @else {
+              <p class="activity-empty">Complete a task or finish a focus timer to start your activity grid.</p>
+            }
+          </section>
+        </section>
+      }
       @case ('tasks') { <app-task-list /> }
       @case ('timers') { <app-timer /> }
       @case ('reminders') { <app-reminders /> }
       @case ('calendar') { <app-calendar-view /> }
       @case ('health') { <app-health-settings /> }
+      @case ('news') { <app-news-feed class="embedded" [embedded]="true" /> }
       @case ('notes') {
         <section class="dashboard-tools-panel" aria-labelledby="dashboard-notes-title">
           <header class="dashboard-tool-heading">

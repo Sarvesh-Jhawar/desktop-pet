@@ -11,14 +11,18 @@ import sys
 import threading
 import time
 import urllib.request
+import wave
 from collections import deque
 from collections.abc import AsyncGenerator, Callable
+from datetime import date
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import sounddevice as sd
 from kokoro_onnx import Kokoro
+from piper import PiperVoice
 
 
 MODEL_FILES: dict[str, tuple[str, int, str]] = {
@@ -35,16 +39,108 @@ MODEL_FILES: dict[str, tuple[str, int, str]] = {
 }
 SAMPLE_RATE = 24_000
 CHANNELS = 1
-PREBUFFER_FRAMES = int(SAMPLE_RATE * 0.075)
-MAX_BUFFER_FRAMES = int(SAMPLE_RATE * 3)
-STOP_FADE_FRAMES = int(SAMPLE_RATE * 0.005)
 MAX_TEXT_LENGTH = 4_000
+SENTENCE_PREFETCH_COUNT = 3
+PIPER_MODEL_NAME = "en_GB-alba-medium.onnx"
+PIPER_CONFIG_NAME = f"{PIPER_MODEL_NAME}.json"
+PIPER_VOICE_FILES: dict[str, tuple[str, str]] = {
+    "en_GB-alba-medium": (
+        "en_GB-alba-medium.onnx",
+        "en_GB-alba-medium.onnx.json",
+    ),
+    "en_US-amy-medium": (
+        "en_US-amy-medium.onnx",
+        "en_US-amy-medium.onnx.json",
+    ),
+}
+LINNET_VOICE_FILES = {
+    "linnet-female": "linnet-en-f1.npy",
+    "linnet-male": "linnet-en-m1.npy",
+}
+
+
+def normalize_speech_model(model: Any) -> str:
+    if model == "piper":
+        return "en_GB-alba-medium"
+    if isinstance(model, str) and (
+        model == "kokoro" or model in PIPER_VOICE_FILES or model in LINNET_VOICE_FILES
+    ):
+        return model
+    raise ValueError("Unsupported speech model.")
+
+
+def engine_asset_directory() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+def normalize_linnet_text(text: str) -> str:
+    from num2words import num2words
+
+    def expand_date(match: re.Match[str]) -> str:
+        try:
+            value = date.fromisoformat(match.group())
+        except ValueError:
+            return match.group()
+        return f"{value.strftime('%B')} {num2words(value.day, to='ordinal')} {num2words(value.year)}"
+
+    def expand_currency(match: re.Match[str]) -> str:
+        amount = match.group(2).replace(",", "")
+        whole, _, fraction = amount.partition(".")
+        major, minor = ("dollar", "cent") if match.group(1) == "$" else ("pound", "penny")
+        whole_number = int(whole)
+        result = f"{num2words(whole_number)} {major if whole_number == 1 else major + 's'}"
+        if fraction:
+            cents = int(fraction.ljust(2, "0"))
+            if cents:
+                minor_plural = "pence" if minor == "penny" else "cents"
+                result += f" and {num2words(cents)} {minor if cents == 1 else minor_plural}"
+        return result
+
+    text = re.sub(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", expand_date, text)
+    text = re.sub(
+        r"([$£])((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?!\d|\.\d)",
+        expand_currency,
+        text,
+    )
+    return re.sub(
+        r"(?<![\w.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w])",
+        lambda match: num2words(match.group().replace(",", "")),
+        text,
+    )
+
+
+def split_speech_text(text: str, max_sentence_length: int = 900) -> list[str]:
+    """Split text into bounded sentences for sequential, incremental synthesis."""
+    sentence_parts = re.findall(
+        r"(?:[^.!?]|(?<=\d)\.(?=\d))+(?:[.!?]+[\"')\]]*|$)", text.strip()
+    )
+    chunks: list[str] = []
+
+    for sentence in sentence_parts:
+        remaining = sentence.strip()
+        if not remaining:
+            continue
+        while len(remaining) > max_sentence_length:
+            preferred_cut = remaining.rfind(" ", 0, max_sentence_length + 1)
+            cut = preferred_cut if preferred_cut > max_sentence_length // 2 else max_sentence_length
+            chunks.append(remaining[:cut].strip())
+            remaining = remaining[cut:].strip()
+        if remaining:
+            chunks.append(remaining)
+
+    return chunks or ([text.strip()] if text.strip() else [])
 
 
 class ChunkPlayer:
-    """A persistent PortAudio output stream fed by Kokoro's generated chunks."""
+    """A persistent PortAudio output stream fed by synthesized chunks."""
 
-    def __init__(self) -> None:
+    def __init__(self, sample_rate: int = SAMPLE_RATE) -> None:
+        self.sample_rate = sample_rate
+        self._prebuffer_frames = int(sample_rate * 0.075)
+        self._max_buffer_frames = int(sample_rate * 3)
+        self._stop_fade_frames = int(sample_rate * 0.005)
         self._condition = threading.Condition()
         self._chunks: deque[np.ndarray] = deque()
         self._chunk_offset = 0
@@ -60,7 +156,7 @@ class ChunkPlayer:
         self._fade_remaining = 0
         self.underflows = 0
         self._stream = sd.OutputStream(
-            samplerate=SAMPLE_RATE,
+            samplerate=sample_rate,
             channels=CHANNELS,
             dtype="float32",
             blocksize=0,
@@ -90,13 +186,13 @@ class ChunkPlayer:
         while offset < len(audio):
             with self._condition:
                 while (
-                    self._buffered_frames >= MAX_BUFFER_FRAMES
+                    self._buffered_frames >= self._max_buffer_frames
                     and generation == self._generation
                 ):
                     self._condition.wait(timeout=0.1)
                 if generation != self._generation:
                     return False
-                available = max(1, MAX_BUFFER_FRAMES - self._buffered_frames)
+                available = max(1, self._max_buffer_frames - self._buffered_frames)
                 end = min(offset + available, len(audio))
                 self._chunks.append(audio[offset:end])
                 added = end - offset
@@ -114,7 +210,7 @@ class ChunkPlayer:
     def stop(self) -> None:
         with self._condition:
             self._fade_start_sample = self._last_sample
-            self._fade_remaining = STOP_FADE_FRAMES
+            self._fade_remaining = self._stop_fade_frames
             self._generation += 1
             self._chunks.clear()
             self._chunk_offset = 0
@@ -144,8 +240,8 @@ class ChunkPlayer:
                 count = min(frames, self._fade_remaining)
                 remaining = self._fade_remaining
                 outdata[:count, 0] = self._fade_start_sample * np.linspace(
-                    remaining / STOP_FADE_FRAMES,
-                    max(0, remaining - count) / STOP_FADE_FRAMES,
+                    remaining / self._stop_fade_frames,
+                    max(0, remaining - count) / self._stop_fade_frames,
                     count,
                     dtype=np.float32,
                 )
@@ -162,7 +258,10 @@ class ChunkPlayer:
                 return
 
             if not self._started:
-                if self._buffered_frames < PREBUFFER_FRAMES and not self._input_done:
+                if (
+                    self._buffered_frames < self._prebuffer_frames
+                    and not self._input_done
+                ):
                     return
                 self._started = True
 
@@ -201,15 +300,28 @@ class SpeechEngine:
         self,
         model_dir: Path,
         model_loader: Callable[[str, str], Kokoro] = Kokoro,
-        player_factory: Callable[[], ChunkPlayer] = ChunkPlayer,
+        player_factory: Callable[[int], ChunkPlayer] = ChunkPlayer,
+        voice_dir: Path | None = None,
+        piper_loader: Callable[[str], PiperVoice] = PiperVoice.load,
+        linnet_dir: Path | None = None,
     ) -> None:
         self.model_dir = model_dir
+        self.voice_dir = voice_dir or engine_asset_directory() / "voices"
         self._model_loader = model_loader
         self._player_factory = player_factory
+        self._piper_loader = piper_loader
         self._tts: Kokoro | None = None
         self._model_task: asyncio.Task[None] | None = None
         self._initialization_ms: int | None = None
+        self._piper_voices: dict[str, PiperVoice] = {}
+        self._piper_tasks: dict[str, asyncio.Task[tuple[PiperVoice, int]]] = {}
+        self._piper_synthesis_lock = threading.Lock()
+        self.linnet_dir = linnet_dir or engine_asset_directory() / "local"
+        self._linnet_model: Any = None
+        self._linnet_voices: dict[str, Any] = {}
+        self._linnet_lock = threading.Lock()
         self._player: ChunkPlayer | None = None
+        self._player_sample_rate: int | None = None
         self._output_lock = threading.Lock()
         self._current_task: asyncio.Task[None] | None = None
 
@@ -306,6 +418,108 @@ class SpeechEngine:
         self._tts = self._model_loader(str(model_path), str(voices_path))
         self._initialization_ms = round((time.perf_counter() - started_at) * 1000)
 
+    def _load_linnet(self) -> None:
+        with self._linnet_lock:
+            if self._linnet_model is not None:
+                return
+            paths = [self.linnet_dir / "linnet-en-35m.fp16.safetensors",
+                     self.linnet_dir / "tokenizer.model"]
+            voice_paths = {
+                key: self.linnet_dir / "voices" / name
+                for key, name in LINNET_VOICE_FILES.items()
+            }
+            if not all(path.is_file() for path in [*paths, *voice_paths.values()]):
+                raise FileNotFoundError(
+                    f"Linnet assets are missing from {self.linnet_dir}. "
+                    "See the speech-engine README or select Kokoro or Piper."
+                )
+            try:
+                import linnet_tts
+            except ImportError as error:
+                raise RuntimeError(
+                    "Linnet runtime is not installed for this platform. "
+                    "Select Kokoro or Piper; see the speech-engine README."
+                ) from error
+            model = linnet_tts.Model(str(paths[0]), str(paths[1]))
+            if model.sample_rate != SAMPLE_RATE:
+                raise ValueError(f"Linnet returned {model.sample_rate} Hz; expected {SAMPLE_RATE} Hz")
+            voices = {key: model.load_voice(str(path)) for key, path in voice_paths.items()}
+            self._linnet_voices = voices
+            self._linnet_model = model
+
+    def _synthesize_linnet(self, text: str, model: str) -> np.ndarray:
+        with self._linnet_lock:
+            return np.asarray(
+                self._linnet_model.synthesize(
+                    text, self._linnet_voices[model], temp=0.3, cfg=2.0, seed=0
+                ),
+                dtype=np.float32,
+            )
+
+    def synthesize_wav(self, text: str, voice_key: str = "female") -> bytes:
+        model = f"linnet-{voice_key}"
+        if model not in LINNET_VOICE_FILES:
+            raise ValueError("Linnet voice must be 'female' or 'male'.")
+        self._load_linnet()
+        samples = self._synthesize_linnet(normalize_linnet_text(text), model)
+        buffer = BytesIO()
+        with wave.open(buffer, "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(SAMPLE_RATE)
+            output.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+        return buffer.getvalue()
+
+    def _load_piper_model(self, model: str) -> tuple[PiperVoice, int]:
+        model_name, config_name = PIPER_VOICE_FILES[model]
+        model_path = self.voice_dir / model_name
+        config_path = self.voice_dir / config_name
+        if not model_path.is_file() or not config_path.is_file():
+            raise FileNotFoundError(
+                f"The Piper voice files for {model} are missing. Rebuild the desktop "
+                "app to include the model and its matching JSON config."
+            )
+        started_at = time.perf_counter()
+        voice = self._piper_loader(str(model_path))
+        initialization_ms = round((time.perf_counter() - started_at) * 1000)
+        return voice, initialization_ms
+
+    async def _ensure_piper(
+        self, model: str, request_id: int | None = None, requested_at: float | None = None
+    ) -> PiperVoice:
+        voice = self._piper_voices.get(model)
+        if voice is None:
+            piper_task = self._piper_tasks.get(model)
+            if piper_task is None:
+                loading_event: dict[str, Any] = {"model": model}
+                if request_id is not None:
+                    loading_event["request_id"] = request_id
+                self.emit("loading", **loading_event)
+                piper_task = asyncio.create_task(
+                    asyncio.to_thread(self._load_piper_model, model)
+                )
+                self._piper_tasks[model] = piper_task
+            try:
+                voice, initialization_ms = await asyncio.shield(piper_task)
+            except Exception:
+                if piper_task.done():
+                    self._piper_tasks.pop(model, None)
+                raise
+            self._piper_voices[model] = voice
+            self._piper_tasks.pop(model, None)
+            if request_id is not None:
+                ready_event: dict[str, Any] = {
+                    "request_id": request_id,
+                    "model": model,
+                    "initialization_ms": initialization_ms,
+                }
+                if requested_at is not None:
+                    ready_event["request_to_ready_ms"] = round(
+                        (time.perf_counter() - requested_at) * 1000
+                    )
+                self.emit("model_ready", **ready_event)
+        return voice
+
     async def _ensure_model(self, request_id: int, requested_at: float) -> Kokoro:
         if self._tts is None:
             if self._model_task is None:
@@ -333,12 +547,38 @@ class SpeechEngine:
         assert self._tts is not None
         return self._tts
 
-    def _get_player(self) -> ChunkPlayer:
+    async def _preload_model_at_startup(self) -> None:
+        started_at = time.perf_counter()
+        self.emit("loading")
+        try:
+            await asyncio.to_thread(self._load_model)
+        except Exception as error:
+            self.emit("model_error", message=str(error))
+        else:
+            self.emit(
+                "model_ready",
+                initialization_ms=self._initialization_ms,
+                startup_to_ready_ms=round(
+                    (time.perf_counter() - started_at) * 1000
+                ),
+            )
+        finally:
+            if self._model_task is not None and self._model_task.done():
+                self._model_task = None
+
+    def _get_player(self, sample_rate: int = SAMPLE_RATE) -> ChunkPlayer:
+        if self._player is not None and self._player_sample_rate != sample_rate:
+            self._player.close()
+            self._player = None
         if self._player is None:
-            self._player = self._player_factory()
+            self._player = self._player_factory(sample_rate)
+            self._player_sample_rate = sample_rate
         return self._player
 
-    async def _speak(self, request_id: int, text: str) -> None:
+    async def _speak(
+        self, request_id: int, text: str, model: str = "kokoro"
+    ) -> None:
+        model = normalize_speech_model(model)
         requested_at = time.perf_counter()
         request_cpu = time.process_time()
         player: ChunkPlayer | None = None
@@ -348,8 +588,17 @@ class SpeechEngine:
         generated_frames = 0
         first_audio_task: asyncio.Task[None] | None = None
         try:
-            tts = await self._ensure_model(request_id, requested_at)
-            player = self._get_player()
+            if model in PIPER_VOICE_FILES:
+                tts = await self._ensure_piper(model, request_id, requested_at)
+                sample_rate = tts.config.sample_rate
+            elif model in LINNET_VOICE_FILES:
+                self.emit("loading", request_id=request_id, model=model)
+                await asyncio.to_thread(self._load_linnet)
+                sample_rate = SAMPLE_RATE
+            else:
+                tts = await self._ensure_model(request_id, requested_at)
+                sample_rate = SAMPLE_RATE
+            player = self._get_player(sample_rate)
             generation = player.begin()
 
             async def report_first_audio() -> None:
@@ -368,25 +617,126 @@ class SpeechEngine:
             generation_started = time.perf_counter()
             generation_cpu_started = time.process_time()
             self.emit("synthesizing", request_id=request_id)
-            async for samples, sample_rate in tts.create_stream(
-                text, voice="af_heart", speed=1.0, lang="en-us"
-            ):
-                if sample_rate != SAMPLE_RATE:
-                    raise ValueError(
-                        f"Kokoro returned {sample_rate} Hz; expected {SAMPLE_RATE} Hz"
+            sentences = split_speech_text(
+                normalize_linnet_text(text) if model in LINNET_VOICE_FILES else text
+            )
+            sentence_queues = [
+                asyncio.Queue[tuple[np.ndarray, int] | None]()
+                for _ in sentences
+            ]
+            producer_tasks: dict[int, asyncio.Task[None]] = {}
+
+            async def produce_sentence(sentence_index: int) -> None:
+                self.emit(
+                    "sentence_synthesizing",
+                    request_id=request_id,
+                    sentence_index=sentence_index,
+                    sentence_count=len(sentences),
+                )
+                queue = sentence_queues[sentence_index]
+                try:
+                    if model == "kokoro":
+                        async for samples, chunk_sample_rate in tts.create_stream(
+                            sentences[sentence_index],
+                            voice="af_heart",
+                            speed=1.0,
+                            lang="en-us",
+                        ):
+                            if chunk_sample_rate != SAMPLE_RATE:
+                                raise ValueError(
+                                    f"Kokoro returned {chunk_sample_rate} Hz; "
+                                    f"expected {SAMPLE_RATE} Hz"
+                                )
+                            await queue.put(
+                                (
+                                    np.asarray(samples, dtype=np.float32),
+                                    chunk_sample_rate,
+                                )
+                            )
+                    elif model in LINNET_VOICE_FILES:
+                        samples = await asyncio.to_thread(
+                            self._synthesize_linnet, sentences[sentence_index], model
+                        )
+                        await queue.put((samples, SAMPLE_RATE))
+                    else:
+                        def synthesize_sentence() -> list[Any]:
+                            with self._piper_synthesis_lock:
+                                return list(
+                                    tts.synthesize(sentences[sentence_index])
+                                )
+
+                        for audio_chunk in await asyncio.to_thread(
+                            synthesize_sentence
+                        ):
+                            await queue.put(
+                                (
+                                    np.asarray(
+                                        audio_chunk.audio_float_array,
+                                        dtype=np.float32,
+                                    ),
+                                    audio_chunk.sample_rate,
+                                )
+                            )
+                    await queue.put(None)
+                except BaseException:
+                    await queue.put(None)
+                    raise
+
+            def schedule_sentence(sentence_index: int) -> None:
+                if (
+                    sentence_index < len(sentences)
+                    and sentence_index not in producer_tasks
+                ):
+                    producer_tasks[sentence_index] = asyncio.create_task(
+                        produce_sentence(sentence_index)
                     )
-                if first_chunk_at is None:
-                    first_chunk_at = time.perf_counter()
-                    self.emit(
-                        "first_chunk",
-                        request_id=request_id,
-                        first_chunk_ms=round((first_chunk_at - requested_at) * 1000),
+
+            prefetch_count = SENTENCE_PREFETCH_COUNT if model == "kokoro" else 0
+            for sentence_index in range(min(prefetch_count, len(sentences))):
+                schedule_sentence(sentence_index)
+
+            try:
+                for sentence_index in range(len(sentences)):
+                    queue = sentence_queues[sentence_index]
+                    schedule_sentence(sentence_index + prefetch_count)
+                    while True:
+                        produced = await queue.get()
+                        if produced is None:
+                            producer_task = producer_tasks.get(sentence_index)
+                            if producer_task is not None:
+                                await producer_task
+                            break
+                        samples, chunk_sample_rate = produced
+                        if chunk_sample_rate != sample_rate:
+                            raise ValueError(
+                                f"{model.capitalize()} returned {chunk_sample_rate} Hz; "
+                                f"expected {sample_rate} Hz"
+                            )
+                        if first_chunk_at is None:
+                            first_chunk_at = time.perf_counter()
+                            self.emit(
+                                "first_chunk",
+                                request_id=request_id,
+                                first_chunk_ms=round(
+                                    (first_chunk_at - requested_at) * 1000
+                                ),
+                            )
+                        chunks_generated += 1
+                        generated_frames += len(samples)
+                        accepted = await asyncio.to_thread(
+                            player.push, samples, generation
+                        )
+                        if not accepted:
+                            return
+            finally:
+                for producer_task in producer_tasks.values():
+                    if not producer_task.done():
+                        producer_task.cancel()
+                if producer_tasks:
+                    await asyncio.gather(
+                        *producer_tasks.values(),
+                        return_exceptions=True,
                     )
-                chunks_generated += 1
-                generated_frames += len(samples)
-                accepted = await asyncio.to_thread(player.push, samples, generation)
-                if not accepted:
-                    return
 
             player.finish(generation)
             generation_completed_at = time.perf_counter()
@@ -395,7 +745,7 @@ class SpeechEngine:
                 request_id=request_id,
                 generation_ms=round((generation_completed_at - generation_started) * 1000),
                 chunks_generated=chunks_generated,
-                generated_audio_ms=round(generated_frames * 1000 / SAMPLE_RATE),
+                generated_audio_ms=round(generated_frames * 1000 / sample_rate),
                 generation_cpu_ms=round(
                     (time.process_time() - generation_cpu_started) * 1000
                 ),
@@ -476,11 +826,46 @@ class SpeechEngine:
 
         threading.Thread(target=read_commands, name="milly-tts-stdin", daemon=True).start()
         self.emit("ready")
+        linnet_startup_task: asyncio.Task[None] | None = None
+        if all(
+            path.is_file()
+            for path in [
+                self.linnet_dir / "linnet-en-35m.fp16.safetensors",
+                self.linnet_dir / "tokenizer.model",
+                *(self.linnet_dir / "voices" / name for name in LINNET_VOICE_FILES.values()),
+            ]
+        ):
+            async def preload_linnet() -> None:
+                try:
+                    await asyncio.to_thread(self._load_linnet)
+                except Exception as error:
+                    self.emit("model_error", model="linnet", message=str(error))
+
+            linnet_startup_task = asyncio.create_task(preload_linnet())
+        if all(
+            (self.model_dir / name).is_file()
+            and (self.model_dir / name).stat().st_size == expected_size
+            for name, (_url, expected_size, _sha256) in MODEL_FILES.items()
+        ):
+            self._model_task = asyncio.create_task(
+                self._preload_model_at_startup()
+            )
 
         while True:
             command = await commands.get()
             if command is None or command.get("type") == "shutdown":
                 await self._cancel_current()
+                if self._model_task is not None:
+                    try:
+                        await asyncio.shield(self._model_task)
+                    except Exception:
+                        pass
+                if self._piper_tasks:
+                    await asyncio.gather(
+                        *self._piper_tasks.values(), return_exceptions=True
+                    )
+                if linnet_startup_task is not None:
+                    await linnet_startup_task
                 break
 
             command_type = command.get("type")
@@ -489,7 +874,7 @@ class SpeechEngine:
                     "stats",
                     cpu_time_ms=round(time.process_time() * 1000),
                     working_set_bytes=_working_set_bytes(),
-                    model_loaded=self._tts is not None,
+                    model_loaded=self._tts is not None or bool(self._piper_voices) or self._linnet_model is not None,
                     speaking=(
                         self._current_task is not None
                         and not self._current_task.done()
@@ -500,29 +885,67 @@ class SpeechEngine:
                 await self._cancel_current()
                 self._current_task = None
                 continue
+            if command_type == "warm":
+                model = command.get("model", "kokoro")
+                try:
+                    model = normalize_speech_model(model)
+                    if model in PIPER_VOICE_FILES:
+                        await self._ensure_piper(model)
+                    elif model in LINNET_VOICE_FILES:
+                        self.emit("loading", model=model)
+                        await asyncio.to_thread(self._load_linnet)
+                    elif self._tts is None:
+                        if self._model_task is None:
+                            self.emit("warming")
+                            self._model_task = asyncio.create_task(
+                                asyncio.to_thread(self._load_model)
+                            )
+                        model_task = self._model_task
+                        try:
+                            await asyncio.shield(model_task)
+                        except Exception:
+                            if model_task.done():
+                                self._model_task = None
+                            raise
+                        if self._model_task is model_task:
+                            self._model_task = None
+                    self.emit("warm_ready", model=model)
+                except Exception as error:
+                    self.emit("warm_error", model=model, message=str(error))
+                continue
             if command_type != "speak":
                 self.emit("error", message=f"Unsupported speech command: {command_type}")
                 continue
 
             text = command.get("text")
             request_id = command.get("request_id")
+            model = command.get("model", "kokoro")
+            try:
+                model = normalize_speech_model(model)
+            except ValueError:
+                model = None
             if (
                 not isinstance(request_id, int)
                 or isinstance(request_id, bool)
                 or not isinstance(text, str)
                 or not text.strip()
                 or len(text) > MAX_TEXT_LENGTH
+                or model is None
             ):
                 self.emit(
                     "error",
                     request_id=request_id,
-                    message=f"Speech text must contain 1 to {MAX_TEXT_LENGTH} characters.",
+                    message=(
+                        f"Speech text must contain 1 to {MAX_TEXT_LENGTH} characters "
+                        "and model must be 'kokoro', 'en_GB-alba-medium', or "
+                        "'en_US-amy-medium', 'linnet-female', or 'linnet-male'."
+                    ),
                 )
                 continue
 
             await self._cancel_current()
             self._current_task = asyncio.create_task(
-                self._speak(request_id, text.strip())
+                self._speak(request_id, text.strip(), model)
             )
 
         try:
@@ -531,8 +954,12 @@ class SpeechEngine:
         finally:
             self._player = None
             try:
+                self._piper_voices.clear()
                 if self._tts is not None:
-                    self._tts.voices.close()
+                    voices = getattr(self._tts, "voices", None)
+                    close = getattr(voices, "close", None)
+                    if callable(close):
+                        close()
             finally:
                 self._tts = None
                 self.emit("shutdown")

@@ -1,0 +1,56 @@
+<section class="news-page">
+  <header class="news-header">
+    <h2>Today's News</h2>
+    <button class="refresh-button" type="button" (click)="news.refreshTodayNews()"
+      [disabled]="news.loading()" aria-label="Refresh news" title="Refresh news">
+      <span aria-hidden="true">↻</span>
+    </button>
+  </header>
+
+  <nav class="category-strip" aria-label="News categories">
+    @for (category of news.categories; track category) {
+      <button type="button" [class.active]="news.activeCategory() === category"
+        [attr.aria-pressed]="news.activeCategory() === category"
+        (click)="news.selectCategory(category)">{{ category }}</button>
+    }
+  </nav>
+
+  <form class="keyword-form" (ngSubmit)="addTopic()">
+    <input type="text" aria-label="Add news keyword" placeholder="Add a keyword"
+      [ngModel]="customTopic()" (ngModelChange)="customTopic.set($event)" name="customTopic" />
+    <button type="submit">Add</button>
+  </form>
+  @if (news.keywords().length) {
+    <div class="keyword-list" aria-label="Saved keywords">
+      @for (keyword of news.keywords(); track keyword) {
+        <span class="keyword-chip">{{ keyword }}<button type="button"
+          [attr.aria-label]="'Remove ' + keyword" (click)="news.removeKeyword(keyword)">×</button></span>
+      }
+    </div>
+  }
+  @if (news.error()) {
+    <p class="news-status error" role="alert">{{ news.error() }}</p>
+  }
+
+  <ul class="news-list">
+    @for (item of news.items(); track item.id) {
+      <li class="news-card">
+        <div class="meta">{{ item.topic }} <span>·</span> {{ item.source }} <span>·</span> {{ item.pubDate | date: 'shortTime' }}</div>
+        <p class="headline">{{ item.title }}</p>
+        <div class="card-actions">
+          <button type="button" (click)="tellOut(item)" [attr.aria-label]="'Tell out: ' + item.title">Tell Out</button>
+        </div>
+      </li>
+    } @empty {
+      <li class="news-status">
+        @if (news.loading()) {
+          Loading news...
+        } @else if (news.activeCategory() === 'My Keywords' && !news.keywords().length) {
+          Add a keyword to see your news.
+        } @else {
+          No news items for today yet.
+        }
+      </li>
+    }
+  </ul>
+</section>

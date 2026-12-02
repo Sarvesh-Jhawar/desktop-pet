@@ -65,6 +65,7 @@
       #quickActionWheel
       class="quick-action-wheel"
       [class.quick-task-open]="quickTaskMode()"
+      [class.quick-timer-open]="quickTimerMode()"
       [class.is-focused]="selectedAction() !== null"
       [class.quick-stash-open]="quickStashMode()"
       [class.quick-notes-open]="quickNotesMode()"
@@ -282,15 +283,21 @@
             <button
               type="button"
               class="quick-wheel-sub-action"
+              [style]="action.id === 'read-out' ? readOutPositions[i] : ''"
+              [attr.aria-label]="subAction.id === 'speech-mute'
+                ? (speech.muted() ? 'Turn voice on' : 'Mute voice')
+                : subAction.label"
               (click)="runQuickWheelSubAction(i)"
-            >{{ subAction.label }}</button>
+            >{{ subAction.id === 'speech-mute'
+                ? (speech.muted() ? 'Voice on' : 'Mute voice')
+                : subAction.label }}</button>
           }
         </div>
       } @else if (quickMotivationMode()) {
         <div class="quick-read-out-menu">
           <strong>Motivation</strong>
           <button type="button" class="motivation-quote-choice" (click)="selectMotivationalQuote()">
-            Motivational quote
+            Quote + speak
           </button>
           <button type="button" class="motivation-story-choice" (click)="selectInterestingStory()">
             Interesting story
@@ -305,6 +312,8 @@
           <button type="button" (click)="readOutTasks()">Tasks</button>
           <button type="button" (click)="readOutTimers()">Timers</button>
           <button type="button" (click)="readOutReminders()">Reminders</button>
+          <button type="button" (click)="readOutNews()">Tell News</button>
+          <button type="button" (click)="openNewsFeed()">News Feed</button>
           <button type="button" class="read-out-back" (click)="quickReadOutMode.set(false)">
             Back
           </button>
@@ -344,8 +353,80 @@
         </form>
       } @else if (quickTimerMode()) {
         <div class="quick-timer-menu">
-          <strong>Start timer</strong>
-          @if (quickTimerLabelMode()) {
+          <strong>{{ quickTimerControlsMode() ? 'Timer controls' : 'Start timer' }}</strong>
+          @if (quickTimerControlsMode()) {
+            <p class="quick-timer-help">Choose one timer, or pause all running timers.</p>
+            @if (!quickTimerStatesLoaded()) {
+              <p class="quick-timer-help" role="status">Loading timers…</p>
+            } @else if (quickTimers().length === 0) {
+              <p class="quick-timer-help">No timers are available.</p>
+            } @else {
+              <div class="quick-timer-list" aria-label="Your timers">
+                @for (timer of quickTimers(); track timer.id) {
+                  <div class="quick-timer-row">
+                    <div class="quick-timer-info">
+                      <strong [title]="timer.label">{{ timer.label }}</strong>
+                      <span>{{ formatQuickTimerRemaining(timer.remaining) }} · {{ timer.status }}</span>
+                    </div>
+                    <button
+                      type="button"
+                      [attr.aria-label]="
+                        (timer.status === 'running'
+                          ? 'Pause '
+                          : timer.status === 'paused'
+                            ? 'Resume '
+                            : timer.status === 'completed'
+                              ? 'Restart '
+                              : 'Start ') + timer.label
+                      "
+                      (click)="controlQuickTimer(
+                        timer.id,
+                        timer.status === 'running'
+                          ? 'pause'
+                          : timer.status === 'paused'
+                            ? 'resume'
+                            : 'start'
+                      )"
+                    >{{ timer.status === 'running'
+                        ? 'Pause'
+                        : timer.status === 'paused'
+                          ? 'Resume'
+                          : timer.status === 'completed'
+                            ? 'Restart'
+                            : 'Start' }}</button>
+                    <button
+                      type="button"
+                      [attr.aria-label]="'Reset ' + timer.label"
+                      [disabled]="timer.status === 'idle'"
+                      (click)="controlQuickTimer(timer.id, 'reset')"
+                    >Reset</button>
+                  </div>
+                }
+              </div>
+            }
+            @if (quickTimerConfirmReset()) {
+              <p class="quick-timer-help">Reset every timer to its full duration?</p>
+              <div class="quick-task-form-actions">
+                <button type="button" (click)="quickTimerConfirmReset.set(false)">Cancel</button>
+                <button type="button" (click)="controlQuickTimers('reset-all')">Reset all</button>
+              </div>
+            } @else {
+              <button
+                type="button"
+                class="timer-choice"
+                [disabled]="!hasRunningQuickTimer"
+                (click)="controlQuickTimers('pause-all')"
+              >
+                Pause all running
+              </button>
+              <button
+                type="button"
+                class="timer-choice"
+                (click)="quickTimerConfirmReset.set(true)"
+              >Reset all timers</button>
+            }
+            <button type="button" class="timer-back" (click)="goBackToWheel()">Back</button>
+          } @else if (quickTimerLabelMode()) {
             <form class="quick-timer-label-form" (submit)="startLabeledQuickTimer($event)">
               <label for="quick-timer-label">Timer name</label>
               <input
@@ -368,6 +449,9 @@
           </button>
           <button type="button" class="timer-choice" (click)="selectQuickTimer(5)">
             5-minute timer
+          </button>
+          <button type="button" class="timer-choice" (click)="selectQuickTimer(50)">
+            50-minute timer
           </button>
           @if (quickCustomTimerMode()) {
             <form class="quick-custom-timer" (submit)="startCustomQuickTimer($event)">
@@ -401,7 +485,41 @@
           }
         </div>
       } @else if (quickTaskMode()) {
-        @if (quickTaskAddMode()) {
+        @if (quickTaskDeleteMode()) {
+          <section class="quick-task-screen" aria-labelledby="quick-task-delete-title">
+            <strong id="quick-task-delete-title">Delete a task or clear done</strong>
+            <ul class="quick-task-list">
+              @for (task of quickTasks(); track task.id) {
+                <li [class.completed]="task.completed">
+                  <span>{{ task.title }}</span>
+                  <button
+                    type="button"
+                    [attr.aria-label]="'Delete ' + task.title"
+                    (click)="deleteQuickTask(task)"
+                  >Delete</button>
+                </li>
+              } @empty {
+                <li class="quick-task-empty">No tasks to delete.</li>
+              }
+            </ul>
+            @if (quickTaskError()) {
+              <span class="quick-task-error" role="alert">{{ quickTaskError() }}</span>
+            }
+            @if (hasCompletedQuickTasks) {
+              @if (quickTaskConfirmClear()) {
+                <div class="quick-task-form-actions">
+                  <button type="button" (click)="quickTaskConfirmClear.set(false)">Cancel</button>
+                  <button type="button" (click)="clearCompletedQuickTasks()">Clear all done</button>
+                </div>
+              } @else {
+                <button type="button" (click)="quickTaskConfirmClear.set(true)">
+                  Clear all completed
+                </button>
+              }
+            }
+            <button type="button" class="quick-task-back" (click)="goBackToWheel()">Back</button>
+          </section>
+        } @else if (quickTaskAddMode()) {
           <section class="quick-task-screen" aria-labelledby="quick-task-add-title">
             <strong id="quick-task-add-title">Add a task</strong>
             <form class="quick-task-form" (submit)="addQuickTask($event)">
@@ -454,6 +572,8 @@
             <strong id="quick-tasks-title">Tasks</strong>
             <button type="button" (click)="openQuickAddTask()">Add Task</button>
             <button type="button" (click)="openQuickCompleteTasks()">Complete Task</button>
+            <button type="button" (click)="readTopTask()">Today's top task</button>
+            <button type="button" (click)="openDashboardFromWheel()">Open task list</button>
             <button type="button" class="quick-task-back" (click)="quickTaskMode.set(false)">
               Back
             </button>

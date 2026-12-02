@@ -45,6 +45,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_dashboard,
             speech::speech_speak,
+            speech::speech_warm,
             speech::speech_stop,
             speech::speech_is_speaking
         ])

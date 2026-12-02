@@ -15,6 +15,23 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 const MAX_TEXT_LENGTH: usize = 4_000;
 
+fn normalize_model(model: Option<String>) -> Result<String, String> {
+    let model = model.unwrap_or_else(|| "kokoro".to_string());
+    let model = if model == "piper" {
+        "en_GB-alba-medium".to_string()
+    } else {
+        model
+    };
+    if matches!(
+        model.as_str(),
+        "kokoro" | "en_GB-alba-medium" | "en_US-amy-medium" | "linnet-female" | "linnet-male"
+    ) {
+        Ok(model)
+    } else {
+        Err("Unsupported speech model.".to_string())
+    }
+}
+
 struct EngineProcess {
     child: Child,
     stdin: ChildStdin,
@@ -121,6 +138,7 @@ pub fn speech_speak(
     app: AppHandle,
     engine: State<'_, SpeechEngine>,
     text: String,
+    model: Option<String>,
 ) -> Result<u64, String> {
     let text = text.trim();
     let text_length = text.chars().count();
@@ -129,6 +147,7 @@ pub fn speech_speak(
             "Speech text must contain 1 to {MAX_TEXT_LENGTH} characters."
         ));
     }
+    let model = normalize_model(model)?;
 
     let model_dir = model_directory(&app)?;
     let request_id = engine.next_request_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -148,13 +167,25 @@ pub fn speech_speak(
         &json!({
             "type": "speak",
             "request_id": request_id,
-            "text": text
+            "text": text,
+            "model": model
         }),
     );
     if result.is_err() {
         engine.speaking.store(false, Ordering::Release);
     }
     result.map(|()| request_id)
+}
+
+#[tauri::command]
+pub fn speech_warm(
+    app: AppHandle,
+    engine: State<'_, SpeechEngine>,
+    model: Option<String>,
+) -> Result<(), String> {
+    let model = normalize_model(model)?;
+    let model_dir = model_directory(&app)?;
+    engine.send(&app, &model_dir, &json!({ "type": "warm", "model": model }))
 }
 
 #[tauri::command]

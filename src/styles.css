@@ -101,3 +101,43 @@ app-root:has(app-dashboard) {
   height: auto;
   min-height: 100vh;
 }
+
+.quick-action-wheel .quick-task-list,
+.quick-action-wheel .quick-timer-list,
+.quick-action-wheel .quick-stash-list,
+.quick-action-wheel .quick-notes-list {
+  scrollbar-color: #64748b #1e293b;
+  scrollbar-width: thin;
+}
+
+.quick-action-wheel .quick-task-list::-webkit-scrollbar,
+.quick-action-wheel .quick-timer-list::-webkit-scrollbar,
+.quick-action-wheel .quick-stash-list::-webkit-scrollbar,
+.quick-action-wheel .quick-notes-list::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.quick-action-wheel .quick-task-list::-webkit-scrollbar-track,
+.quick-action-wheel .quick-timer-list::-webkit-scrollbar-track,
+.quick-action-wheel .quick-stash-list::-webkit-scrollbar-track,
+.quick-action-wheel .quick-notes-list::-webkit-scrollbar-track {
+  border-radius: 4px;
+  background: #1e293b;
+}
+
+.quick-action-wheel .quick-task-list::-webkit-scrollbar-thumb,
+.quick-action-wheel .quick-timer-list::-webkit-scrollbar-thumb,
+.quick-action-wheel .quick-stash-list::-webkit-scrollbar-thumb,
+.quick-action-wheel .quick-notes-list::-webkit-scrollbar-thumb {
+  border: 1px solid #1e293b;
+  border-radius: 4px;
+  background: #64748b;
+}
+
+.quick-action-wheel .quick-task-list::-webkit-scrollbar-thumb:hover,
+.quick-action-wheel .quick-timer-list::-webkit-scrollbar-thumb:hover,
+.quick-action-wheel .quick-stash-list::-webkit-scrollbar-thumb:hover,
+.quick-action-wheel .quick-notes-list::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}

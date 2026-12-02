@@ -1,3 +1,5 @@
 kokoro-onnx==0.6.1
 sounddevice==0.5.2
+piper-tts>=1.8.0
+num2words==0.5.14
 pyinstaller==6.21.0

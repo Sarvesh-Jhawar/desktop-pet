@@ -1,21 +1,23 @@
 import { vi } from 'vitest';
-import { SpeechService } from './speech.service';
+import { SpeechService, splitSpeechText } from './speech.service';
 
 describe('SpeechService', () => {
   let service: SpeechService;
   const invoke = vi.fn();
   const listen = vi.fn();
   let dispatchSpeechEvent:
-    | ((event: { payload: { status: string; request_id?: number } }) => void)
+    | ((event: { payload: { status: string; request_id?: number; model?: string; message?: string } }) => void)
     | undefined;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.removeItem('milly.speech-muted.v1');
+    localStorage.removeItem('milly.speech-model.v1');
     dispatchSpeechEvent = undefined;
     listen.mockImplementation(
       async (
         _eventName: string,
-        handler: (event: { payload: { status: string; request_id?: number } }) => void
+        handler: (event: { payload: { status: string; request_id?: number; model?: string; message?: string } }) => void
       ) => {
         dispatchSpeechEvent = handler;
         return () => {};
@@ -36,7 +38,86 @@ describe('SpeechService', () => {
   });
 
   afterEach(() => {
+    service.ngOnDestroy();
+    localStorage.removeItem('milly.speech-muted.v1');
+    localStorage.removeItem('milly.speech-model.v1');
     delete window.desktopPet;
+  });
+
+  it('splits stories into individual speech sentences', () => {
+    expect(
+      splitSpeechText(
+        'The first event happened. The second event followed! What came next?'
+      )
+    ).toEqual([
+      'The first event happened.',
+      'The second event followed!',
+      'What came next?',
+    ]);
+    expect(splitSpeechText('Paid $2.50. Then left.'))
+      .toEqual(['Paid $2.50.', 'Then left.']);
+  });
+
+  it('keeps muted speech silent while preserving the visible-text fallback', async () => {
+    invoke.mockResolvedValue(12);
+    await service.setMuted(true);
+    const onPlaybackUnavailable = vi.fn();
+
+    await service.speakAndWait('Visible but not spoken', { onPlaybackUnavailable });
+
+    expect(onPlaybackUnavailable).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(service.muted()).toBe(true);
+  });
+
+  it('persists and uses the selected Piper voice', async () => {
+    invoke.mockResolvedValue(13);
+    service.setModel('en_US-amy-medium');
+
+    await service.speak('Hello Milly');
+
+    expect(service.model()).toBe('en_US-amy-medium');
+    expect(localStorage.getItem('milly.speech-model.v1')).toBe('en_US-amy-medium');
+    expect(invoke).toHaveBeenCalledWith('speech_speak', {
+      text: 'Hello Milly',
+      model: 'en_US-amy-medium'
+    });
+  });
+
+  it('persists and sends the selected Linnet voice', async () => {
+    invoke.mockResolvedValue(14);
+    service.setModel('linnet-male');
+    await service.speak('First sentence. Second sentence.');
+
+    expect(localStorage.getItem('milly.speech-model.v1')).toBe('linnet-male');
+    expect(invoke).toHaveBeenCalledWith('speech_speak', {
+      text: 'First sentence. Second sentence.',
+      model: 'linnet-male'
+    });
+  });
+
+  it('shows a Linnet warm-up error and ignores stale voice errors', async () => {
+    invoke.mockResolvedValue(undefined);
+    service.setModel('linnet-female');
+    await service.initialize();
+    dispatchSpeechEvent?.({ payload: {
+      status: 'warm_error', model: 'linnet-male', message: 'Old error'
+    } });
+    expect(service.errorMessage()).toBe('');
+    dispatchSpeechEvent?.({ payload: {
+      status: 'warm_error', model: 'linnet-female', message: 'Runtime missing'
+    } });
+    expect(service.status()).toBe('error');
+    expect(service.errorMessage()).toBe('Runtime missing');
+  });
+
+  it('migrates the previous generic Piper preference to Alba', () => {
+    service.ngOnDestroy();
+    localStorage.setItem('milly.speech-model.v1', 'piper');
+    service = new SpeechService();
+
+    expect(service.model()).toBe('en_GB-alba-medium');
+    expect(localStorage.getItem('milly.speech-model.v1')).toBe('piper');
   });
 
   it('waits for first audio before reporting playback start', async () => {

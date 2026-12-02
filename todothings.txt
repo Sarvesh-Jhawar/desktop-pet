@@ -1,0 +1,47 @@
+There is **no hard cap** on how many keywords you let a user add in your app—you only need to fetch them smartly so you don't spam Google with 50 separate network requests every minute.
+
+Here is how to handle lots of keywords and also surface **fresh, broad discoveries** ("new things") cleanly:
+
+### 1. Combine Multiple Keywords into Fewer Requests
+
+Instead of making 1 request per keyword, join user keywords with `OR` and add `when:1d` so Google News returns only fresh stories from the last 24 hours (up to ~100 items per feed):
+
+```text
+https://news.google.com/rss/search?q=(NVIDIA OR OpenAI OR "SpaceX" OR ISRO) when:1d&hl=en-IN&gl=IN&ceid=IN:en
+
+```
+
+* **Batching rule:** Group **5 to 8 keywords per query** (`(kw1 OR kw2 OR kw3...) when:1d`). If a user adds 20 keywords, that's only 3–4 lightweight XML fetches every few minutes instead of 20.
+* **Exact phrases:** Wrap multi-word phrases in quotes (`"NVIDIA CEO"`) so Google doesn't match unrelated pages containing "NVIDIA" and "CEO" separately.
+
+### 2. Give Users "New Things" Automatically with Built-In Topic Feeds
+
+If a user doesn't add many keywords—or wants to discover new developments outside their keywords—let them toggle **pre-built category feeds** in the dashboard:
+
+* **Top Stories (India):** `[https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en](https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en)`
+* **Technology:** `[https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en](https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en)`
+* **Business:** `[https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en](https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en)`
+* **Science / World / Sports:** Swap `TECHNOLOGY` with `SCIENCE`, `WORLD`, or `SPORTS`.
+
+### 3. Keep "New Things" Truly New (Freshness & Anti-Spam)
+
+* **Filter by `pubDate`:** Google News RSS sometimes includes older items or sorts by relevance rather than strict time. Check each item's `<pubDate>` in your code and ignore anything older than, say, **2–6 hours** (except on the very first run if you want an instant test).
+* **Cap announcements per check:** Even if 15 fresh stories match at once, announce only the **top 1–2 newest** per poll cycle and mark the rest as seen so Milly stays helpful instead of talking non-stop.
+
+. Weather & Rain / Heatwave Alerts (Open-Meteo)
+Free source: Open-Meteo ([https://api.open-meteo.com/v1/forecast](https://api.open-meteo.com/v1/forecast)?...), completely free with no API key.
+
+Trigger: Poll every 30 minutes for your city (e.g., Hyderabad) and speak only when conditions cross a threshold—such as sudden rain probability jumping above 60%, temperature crossing 38°C, or a sharp evening drop.
+
+
+What Milly says: "Heads up—rain is likely in Hyderabad in the next hour, grab an umbrella if you're heading out."
+
+
+
+3. Price, Crypto & Currency Threshold Alerts
+Free source: CoinGecko's public simple price endpoint ([https://api.coingecko.com/api/v3/simple/price](https://api.coingecko.com/api/v3/simple/price)?..., no key needed for basic calls) or free FX/commodity feeds.
+
+Trigger: User sets a target in dashboard (for example, "Alert me if Bitcoin drops below $X" or "USD/INR crosses ₹86"), and Milly speaks once when the threshold is crossed.
+
+
+6. Local System & Clipboard Triggers (Zero Internet Needed)Battery & Hardware: Announce when laptop battery drops below 20% unplugged, reaches 100%, or thermal/RAM usage spikes while running local TTS/builds.Smart Clipboard Watcher: When you copy a tracking ID, error stack trace, or URL into clipboard-stash.service.ts, Milly offers a one-click bubble action (stash note, clean link, or set a reminder).   

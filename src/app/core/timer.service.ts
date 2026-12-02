@@ -1,5 +1,6 @@
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import { emit } from './desktop-bridge';
+import { ContributionService } from './contribution.service';
 
 export type TimerStatus = 'idle' | 'running' | 'paused' | 'completed';
 
@@ -13,6 +14,7 @@ export interface TimerState {
 
 @Injectable({ providedIn: 'root' })
 export class TimerService {
+  private readonly contributions = inject(ContributionService);
   private timers: TimerState[] = [
     this.createTimer('timer-1', 'Timer 1', 25 * 60),
     this.createTimer('timer-2', 'Timer 2', 5 * 60)
@@ -137,6 +139,7 @@ export class TimerService {
       this.clearTimer(id);
       this.broadcast();
       void emit('timer-completed', { timer: { ...timer } });
+      void this.contributions.recordFocusSession(timer.id);
       this.onComplete?.({ ...timer });
     } else {
       this.broadcast();

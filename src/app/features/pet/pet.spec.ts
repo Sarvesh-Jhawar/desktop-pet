@@ -9,6 +9,9 @@ import { PetStateService } from '../../core/pet-state.service';
 import { SpeechService } from '../../core/speech.service';
 import { SoundService } from '../../core/sound.service';
 import { TaskStoreService } from '../../core/task-store.service';
+import { CalendarStoreService } from '../../core/calendar-store.service';
+import { NewsService } from '../../core/news.service';
+import { TimerService } from '../../core/timer.service';
 import type { MotivationalQuote } from '../../core/motivational-quote.service';
 import type { MotivationalStory } from '../../core/motivational-story.service';
 
@@ -58,6 +61,53 @@ describe('Pet', () => {
 
   it('should create', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('offers news actions in the read-out wheel and reads a headline', async () => {
+    const news = TestBed.inject(NewsService);
+    const read = vi.spyOn(news, 'readNextOrLatestNews').mockResolvedValue();
+    component.quickActionsVisible.set(true);
+    await component.activateQuickAction(2);
+    fixture.detectChanges();
+    const options = Array.from(fixture.nativeElement.querySelectorAll('.quick-wheel-sub-action')) as HTMLButtonElement[];
+    expect(options.map(button => button.textContent?.trim())).toContain('Tell News');
+    expect(options.map(button => button.textContent?.trim())).toContain('News Feed');
+    await component.runQuickWheelSubAction(5);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('shows news in the expanded speech bubble during playback', async () => {
+    localStorage.setItem('milly.news.items.v1', JSON.stringify([{
+      id: 'news-1', title: 'A new discovery', source: 'Example',
+      topic: 'AI', pubDate: new Date().toISOString(), spoken: false
+    }]));
+    Object.defineProperty(component, 'isDesktopShell', { value: true, configurable: true });
+    const speech = TestBed.inject(SpeechService);
+    vi.spyOn(speech, 'stop').mockResolvedValue();
+    vi.spyOn(speech, 'isSpeaking').mockResolvedValue(false);
+    let displayedText = '';
+    let visible = false;
+    let minimized = true;
+    const speak = vi.spyOn(speech, 'speakAndWait').mockImplementation(async (_text, callbacks) => {
+      callbacks?.onPlaybackStart?.();
+      await new Promise(resolve => setTimeout(resolve, 220));
+      fixture.detectChanges();
+      visible = component.bubbleVisible();
+      minimized = component.speechBubbleMinimized();
+      displayedText = fixture.nativeElement.querySelector('.speech-bubble-text')?.textContent ?? '';
+      callbacks?.onPlaybackEnd?.();
+    });
+
+    try {
+      await component.readOutNews();
+      expect(speak).toHaveBeenCalledOnce();
+      expect(visible).toBe(true);
+      expect(minimized).toBe(false);
+      expect(displayedText).toContain('A new discovery');
+      expect(TestBed.inject(NewsService).items()[0].spoken).toBe(true);
+    } finally {
+      localStorage.removeItem('milly.news.items.v1');
+    }
   });
 
   it('keeps quick actions at Medium size as the pet changes size', () => {
@@ -212,13 +262,190 @@ describe('Pet', () => {
 
     expect(playWheelConfirm).toHaveBeenCalledOnce();
     expect(component.selectedAction()?.id).toBe('timer');
-    expect(fixture.nativeElement.querySelectorAll('.quick-wheel-sub-action')).toHaveLength(3);
+    expect(fixture.nativeElement.querySelectorAll('.quick-wheel-sub-action')).toHaveLength(5);
 
     await component.runQuickWheelSubAction(0);
 
     expect(playWheelConfirm).toHaveBeenCalledTimes(2);
     expect(component.quickTimerMode()).toBe(true);
     expect(component.quickTimerLabelMode()).toBe(true);
+  });
+
+  it('offers five timer actions and individual controls alongside Pause All', async () => {
+    const timerService = TestBed.inject(TimerService);
+    timerService.start('timer-1');
+    component.quickActionsVisible.set(true);
+    fixture.detectChanges();
+
+    await component.activateQuickAction(0);
+    fixture.detectChanges();
+    const timerOptions = Array.from(
+      fixture.nativeElement.querySelectorAll('.quick-wheel-sub-action')
+    ) as HTMLButtonElement[];
+    expect(timerOptions.map(option => option.textContent?.trim())).toEqual([
+      '25 min',
+      '5 min',
+      '50 min',
+      'Custom',
+      'Timer controls'
+    ]);
+
+    await component.runQuickWheelSubAction(2);
+    expect(component.quickTimerMinutes).toBe(50);
+    expect(component.quickTimerLabel).toBe('Deep work sprint');
+
+    component.goBackToWheel();
+    await component.activateQuickAction(0);
+    await component.runQuickWheelSubAction(4);
+    fixture.detectChanges();
+    expect(component.quickTimers().map(timer => timer.label)).toEqual(['Timer 1', 'Timer 2']);
+    expect(fixture.nativeElement.textContent).toContain('Pause all running');
+    expect(fixture.nativeElement.textContent).toContain('Reset all timers');
+    expect(fixture.nativeElement.querySelector('.quick-timer-list').textContent)
+      .toContain('Timer 1');
+    expect(fixture.nativeElement.querySelector('.quick-timer-list').textContent)
+      .toContain('running');
+
+    await component.controlQuickTimer('timer-1', 'pause');
+    expect(timerService.getState()[0].status).toBe('paused');
+    expect(component.quickTimers()[0].status).toBe('paused');
+
+    await component.controlQuickTimer('timer-2', 'start');
+    await component.controlQuickTimers('pause-all');
+    expect(timerService.getState().every(timer => timer.status !== 'running')).toBe(true);
+
+    await component.controlQuickTimers('reset-all');
+    expect(timerService.getState().every(timer => timer.status === 'idle')).toBe(true);
+  });
+
+  it('uses an opaque panel while showing timer and task controls', () => {
+    component.quickActionsVisible.set(true);
+    component.quickTimerMode.set(true);
+    fixture.detectChanges();
+
+    const wheel = fixture.nativeElement.querySelector('.quick-action-wheel') as HTMLElement;
+    expect(getComputedStyle(wheel).backgroundColor).toBe('rgb(15, 23, 42)');
+
+    component.quickTimerMode.set(false);
+    component.quickTaskMode.set(true);
+    fixture.detectChanges();
+
+    expect(getComputedStyle(wheel).backgroundColor).toBe('rgb(15, 23, 42)');
+  });
+
+  it('reads only today’s open calendar items from the Read Out branch', async () => {
+    const calendarStore = TestBed.inject(CalendarStoreService);
+    const today = new Date();
+    const date = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, '0'),
+      String(today.getDate()).padStart(2, '0')
+    ].join('-');
+    vi.spyOn(calendarStore, 'getAll').mockResolvedValue([
+      { id: 'today', title: 'Project review', date, time: '14:30', type: 'meeting' },
+      { id: 'done', title: 'Finished item', date, completed: true, type: 'deadline' },
+      { id: 'tomorrow', title: 'Future item', date: '2999-01-01', type: 'exam' }
+    ]);
+
+    await component.readOutAgenda();
+
+    expect(component.bubbleMessage()).toContain('Project review');
+    expect(component.bubbleMessage()).not.toContain('Finished item');
+    expect(component.bubbleMessage()).not.toContain('Future item');
+  });
+
+  it('lets a newer timer readout discard a story that is still loading', async () => {
+    let resolveStory!: (story: MotivationalStory) => void;
+    motivationalStories.next.mockReturnValue(
+      new Promise(resolve => {
+        resolveStory = resolve;
+      })
+    );
+
+    const storyRead = component.selectInterestingStory();
+    await Promise.resolve();
+    await component.readOutTimers();
+
+    expect(component.bubbleMessage()).toContain('Timer');
+    resolveStory({
+      id: 'late-story',
+      title: 'Late story',
+      category: 'test',
+      story: 'This story should not take over.',
+      takeaway: null,
+      readingTimeMinutes: 1,
+      sources: []
+    });
+    await storyRead;
+
+    expect(component.bubbleMessage()).toContain('Timer');
+    expect(component.bubbleMessage()).not.toContain('Late story');
+  });
+
+  it('clears only completed tasks after the user confirms the action', async () => {
+    const taskStore = TestBed.inject(TaskStoreService);
+    const openTask: Task = {
+      id: 'open-task',
+      title: 'Keep this task',
+      completed: false,
+      priority: 'medium',
+      createdAt: new Date(0).toISOString()
+    };
+    const doneTask: Task = {
+      ...openTask,
+      id: 'done-task',
+      title: 'Remove this completed task',
+      completed: true
+    };
+    vi.spyOn(taskStore, 'getAllTasks').mockResolvedValue([openTask, doneTask]);
+    const saveTasks = vi.spyOn(taskStore, 'saveAllTasks').mockResolvedValue();
+
+    component.quickActionsVisible.set(true);
+    fixture.detectChanges();
+    await component.activateQuickAction(1);
+    await component.runQuickWheelSubAction(2);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Keep this task');
+    expect(fixture.nativeElement.textContent).toContain('Remove this completed task');
+    expect(saveTasks).not.toHaveBeenCalled();
+
+    await component.clearCompletedQuickTasks();
+
+    expect(saveTasks).toHaveBeenCalledWith([openTask]);
+    expect(component.quickTasks()).toEqual([openTask]);
+  });
+
+  it('reads the highest-priority open task as the quick focus', async () => {
+    const taskStore = TestBed.inject(TaskStoreService);
+    vi.spyOn(taskStore, 'getAllTasks').mockResolvedValue([
+      {
+        id: 'medium',
+        title: 'Medium priority item',
+        completed: false,
+        priority: 'medium',
+        createdAt: new Date(0).toISOString()
+      },
+      {
+        id: 'high',
+        title: 'High priority item',
+        completed: false,
+        priority: 'high',
+        createdAt: new Date(1).toISOString()
+      },
+      {
+        id: 'completed-high',
+        title: 'Completed high priority item',
+        completed: true,
+        priority: 'high',
+        createdAt: new Date(2).toISOString()
+      }
+    ]);
+
+    await component.readTopTask();
+
+    expect(component.bubbleMessage()).toContain('High priority item');
+    expect(component.bubbleMessage()).not.toContain('Medium priority item');
+    expect(component.bubbleMessage()).not.toContain('Completed high priority item');
   });
 
   it('shows separate add and complete task screens with back navigation', async () => {
@@ -389,6 +616,7 @@ describe('Pet', () => {
       .toContain('Quote');
     expect(fixture.nativeElement.querySelector('.quick-wheel-sub-controls').textContent)
       .toContain('Story');
+    expect(fixture.nativeElement.querySelectorAll('.quick-wheel-sub-action')).toHaveLength(5);
   });
 
   it('uses opaque wheel styling for the focused task choices', async () => {
@@ -404,7 +632,10 @@ describe('Pet', () => {
     const focusedWheel = fixture.nativeElement.querySelector('.quick-action-wheel') as HTMLElement;
     expect(choices.map(choice => choice.textContent?.trim())).toEqual([
       'Add Task',
-      'Complete Task'
+      'Complete Task',
+      'Delete / clear done',
+      "Today's top task",
+      'Open task list'
     ]);
     expect(getComputedStyle(choices[0]).backgroundColor).toBe('rgb(18, 22, 30)');
     expect(getComputedStyle(focusedWheel).backgroundColor).toBe('rgb(18, 22, 30)');
@@ -514,6 +745,44 @@ describe('Pet', () => {
     await Promise.resolve();
     resolveTasks([]);
     await greeting;
+  });
+
+  it('lets a newer timer readout replace the startup greeting and pending task readout', async () => {
+    const taskStore = TestBed.inject(TaskStoreService);
+    let resolveTasks!: (tasks: Task[]) => void;
+    vi.spyOn(taskStore, 'getAllTasks').mockReturnValue(
+      new Promise(resolve => {
+        resolveTasks = resolve;
+      })
+    );
+
+    const greeting = component['greetOnFirstShow']();
+    await Promise.resolve();
+    await component.readOutTimers();
+    resolveTasks([{
+      id: 'pending-task',
+      title: 'This task should not be read',
+      completed: false,
+      priority: 'high',
+      createdAt: new Date().toISOString()
+    }]);
+    await greeting;
+
+    expect(component.bubbleMessage()).toContain('Timer 1');
+    expect(component.bubbleMessage()).not.toContain('This task should not be read');
+  });
+
+  it('does not start a delayed startup greeting after a user speech request', async () => {
+    const taskStore = TestBed.inject(TaskStoreService);
+    const getTasks = vi.spyOn(taskStore, 'getAllTasks');
+
+    await component.readOutTimers();
+    const timerReadout = component.bubbleMessage();
+    await component['greetOnFirstShow']();
+
+    expect(component.bubbleMessage()).toBe(timerReadout);
+    expect(component.bubbleMessage()).not.toContain('Hi Sarvesh');
+    expect(getTasks).not.toHaveBeenCalled();
   });
 
 });
