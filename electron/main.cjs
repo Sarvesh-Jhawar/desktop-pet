@@ -540,6 +540,29 @@ function configureIpc() {
 
   ipcMain.handle('open_dashboard', () => createDashboard());
   ipcMain.handle('news:open', () => createNewsWindow());
+  ipcMain.handle('history:open-source', async (_event, { url } = {}) => {
+    if (typeof url !== 'string') throw new Error('Invalid history source URL.');
+    const parsed = new URL(url);
+    const isWikipediaDate = parsed.protocol === 'https:' &&
+      parsed.hostname === 'en.wikipedia.org' && !parsed.port && !parsed.username && !parsed.password &&
+      /^\/wiki\/(?:January|February|March|April|May|June|July|August|September|October|November|December)_[1-9][0-9]?$/.test(parsed.pathname) &&
+      !parsed.search && parsed.hash === '#Events';
+    const isLicense = parsed.href === 'https://creativecommons.org/licenses/by-sa/4.0/';
+    if (!isWikipediaDate && !isLicense) throw new Error('Invalid history source URL.');
+    await shell.openExternal(parsed.href);
+  });
+  ipcMain.handle('news:open-article', async (_event, { url } = {}) => {
+    if (typeof url !== 'string' || url.length > 8192 || !URL.canParse(url)) {
+      throw new Error('Invalid news article link.');
+    }
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'news.google.com' ||
+        parsed.port || parsed.username || parsed.password ||
+        !/^\/(?:rss\/)?articles\/[^/]+/.test(parsed.pathname)) {
+      throw new Error('Invalid news article link.');
+    }
+    await shell.openExternal(parsed.href);
+  });
   ipcMain.handle('news:fetch', async (_event, { query, topic } = {}) => {
     let url;
     const params = { hl: 'en-IN', gl: 'IN', ceid: 'IN:en' };

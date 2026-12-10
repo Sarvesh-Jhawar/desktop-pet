@@ -163,6 +163,50 @@ h1 {
   font-size: 13px;
 }
 
+.history-card {
+  background: var(--bg-panel-solid);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+}
+
+.history-heading,
+.history-footer {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.history-heading h2 {
+  font-size: 18px;
+  margin: 0;
+}
+
+.history-event {
+  line-height: 1.5;
+  margin: 14px 0;
+}
+
+.history-footer small,
+.history-message {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.history-footer a {
+  color: inherit;
+}
+
+.history-card button {
+  cursor: pointer;
+}
+
+.history-card button:disabled {
+  cursor: wait;
+}
+
 @media (max-width: 760px) {
   .home-welcome {
     align-items: stretch;

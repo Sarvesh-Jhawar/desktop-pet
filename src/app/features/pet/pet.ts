@@ -72,6 +72,7 @@ type QuickActionCommand =
   | { action: 'task-top' }
   | { action: 'read-out'; category: 'tasks' | 'timers' | 'reminders' | 'agenda' | 'news' }
   | { action: 'news-article'; article: NewsArticle }
+  | { action: 'history-bite'; text: string }
   | { action: 'speech-mute'; muted: boolean }
   | { action: 'reminder-added'; title: string };
 
@@ -3026,6 +3027,11 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
       case 'news-article':
         await this.readNewsArticle(command.article);
         return;
+      case 'history-bite': {
+        const generation = await this.replaceSpeechQueue();
+        await this.enqueueSpeech(command.text, 120000, false, generation, { expandBubble: true });
+        return;
+      }
       case 'speech-mute':
         try {
           await this.speech.setMuted(command.muted);

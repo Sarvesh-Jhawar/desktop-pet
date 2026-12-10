@@ -9,7 +9,8 @@ Desktop Pet is an Angular desktop companion application with an Electron shell. 
 - Task and reminder management
 - Focus timer and productivity tracking
 - Random motivational quotes and inspirational mini-stories
-- Today's Google News headlines by topic in the dashboard, with the five latest read aloud from the quick menu
+- Today's Google News headlines by topic in the dashboard, with article links and the five latest read aloud from the quick menu
+- On This Day history bites on the dashboard, sourced from Wikipedia and optionally read aloud by Milly
 - Pet behavior responses
 - Speech synthesis with sentence navigation and an expandable dialogue bubble
 - Frameless transparent pet window, always-on-top behavior, system tray, notifications, and autostart using Electron

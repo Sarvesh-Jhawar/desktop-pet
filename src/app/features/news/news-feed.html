@@ -1,12 +1,21 @@
-<section class="news-page">
+<section class="news-page" aria-labelledby="news-title">
   <header class="news-header">
-    <h2>Today's News</h2>
+    <div class="news-heading">
+      <p class="news-date">YOUR DAILY BRIEFING <span aria-hidden="true">·</span> {{ today() | date: 'EEEE, d MMMM' }}</p>
+      <h2 id="news-title">Today's News</h2>
+      <p class="news-subtitle">A little catch-up on the stories that matter to you.</p>
+    </div>
     <button class="refresh-button" type="button" (click)="news.refreshTodayNews()"
-      [disabled]="news.loading()" aria-label="Refresh news" title="Refresh news">
-      <span aria-hidden="true">↻</span>
+      [disabled]="news.loading()" aria-label="Refresh news">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M20 7v5h-5M4 17v-5h5M5.5 9a7 7 0 0 1 11.6-2L20 12M4 12l2.9 5a7 7 0 0 0 11.6-2"
+          stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      {{ news.loading() ? 'Refreshing...' : 'Refresh' }}
     </button>
   </header>
 
+  <div class="section-label">EXPLORE BY TOPIC</div>
   <nav class="category-strip" aria-label="News categories">
     @for (category of news.categories; track category) {
       <button type="button" [class.active]="news.activeCategory() === category"
@@ -15,42 +24,96 @@
     }
   </nav>
 
-  <form class="keyword-form" (ngSubmit)="addTopic()">
-    <input type="text" aria-label="Add news keyword" placeholder="Add a keyword"
-      [ngModel]="customTopic()" (ngModelChange)="customTopic.set($event)" name="customTopic" />
-    <button type="submit">Add</button>
-  </form>
-  @if (news.keywords().length) {
-    <div class="keyword-list" aria-label="Saved keywords">
-      @for (keyword of news.keywords(); track keyword) {
-        <span class="keyword-chip">{{ keyword }}<button type="button"
-          [attr.aria-label]="'Remove ' + keyword" (click)="news.removeKeyword(keyword)">×</button></span>
+  <section class="keyword-panel" aria-labelledby="keyword-heading">
+    <div class="keyword-copy">
+      <h3 id="keyword-heading">Make it yours</h3>
+      <p>Add topics you care about, then choose <strong>My Keywords</strong> above.</p>
+    </div>
+    <form class="keyword-form" (ngSubmit)="addTopic()">
+      <label class="visually-hidden" for="news-keyword">Add a news keyword</label>
+      <input id="news-keyword" type="text" placeholder="Try ISRO or startups"
+        [ngModel]="customTopic()" (ngModelChange)="updateTopic($event)" name="customTopic" />
+      <button type="submit">Add</button>
+    </form>
+    @if (news.keywords().length) {
+      <div class="keyword-list" aria-label="Saved keywords">
+        @for (keyword of news.keywords(); track keyword) {
+          <span class="keyword-chip">{{ keyword }}<button type="button"
+            [attr.aria-label]="'Remove ' + keyword" (click)="news.removeKeyword(keyword)">×</button></span>
+        }
+      </div>
+    }
+    @if (keywordMessage()) {
+      <p class="keyword-message" role="status">{{ keywordMessage() }}</p>
+    }
+  </section>
+
+  <div class="stories-heading">
+    <div>
+      <p class="section-label">THE LATEST</p>
+      <h3>{{ news.activeCategory() === 'All' ? 'Today’s stories' : news.activeCategory() }}</h3>
+    </div>
+    <p class="story-count" aria-live="polite">
+      @if (news.loading()) {
+        Updating stories...
+      } @else if (news.items().length) {
+        {{ news.items().length }} {{ news.items().length === 1 ? 'story' : 'stories' }}
       }
+    </p>
+  </div>
+
+  @if (news.error()) {
+    <div class="news-error" role="alert">
+      <strong>Something needs your attention.</strong>
+      <p>{{ news.error() }}</p>
+      <button type="button" (click)="news.refreshTodayNews()" [disabled]="news.loading()">Refresh news</button>
     </div>
   }
-  @if (news.error()) {
-    <p class="news-status error" role="alert">{{ news.error() }}</p>
-  }
 
-  <ul class="news-list">
-    @for (item of news.items(); track item.id) {
-      <li class="news-card">
-        <div class="meta">{{ item.topic }} <span>·</span> {{ item.source }} <span>·</span> {{ item.pubDate | date: 'shortTime' }}</div>
-        <p class="headline">{{ item.title }}</p>
+  <ul class="news-list" [attr.aria-busy]="news.loading()">
+    @for (item of news.items(); track item.id; let first = $first) {
+      <li class="news-card" [class.lead-card]="first">
+        <div class="meta">
+          <span class="category-label">{{ item.topic }}</span>
+          <span aria-hidden="true">·</span>
+          <span>{{ item.source }}</span>
+          <span aria-hidden="true">·</span>
+          <time [attr.datetime]="item.pubDate">{{ item.pubDate | date: 'shortTime' }}</time>
+        </div>
+        <h4 class="headline" [title]="item.title">{{ item.title }}</h4>
         <div class="card-actions">
-          <button type="button" (click)="tellOut(item)" [attr.aria-label]="'Tell out: ' + item.title">Tell Out</button>
+          @if (item.link; as link) {
+            <a [href]="link" target="_blank" rel="noopener noreferrer"
+              [attr.aria-label]="'Read article: ' + item.title" (click)="openArticle($event, link)">
+              Read article <span aria-hidden="true">↗</span>
+            </a>
+          } @else {
+            <span class="link-unavailable">Article link unavailable</span>
+          }
+          <button type="button" (click)="tellOut(item)" [attr.aria-label]="'Tell out: ' + item.title">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M4 9v6h4l5 4V5L8 9H4Zm12-1a6 6 0 0 1 0 8m2-11a10 10 0 0 1 0 14"
+                stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            Tell Out
+          </button>
         </div>
       </li>
     } @empty {
-      <li class="news-status">
-        @if (news.loading()) {
-          Loading news...
-        } @else if (news.activeCategory() === 'My Keywords' && !news.keywords().length) {
-          Add a keyword to see your news.
-        } @else {
-          No news items for today yet.
-        }
-      </li>
+      @if (!news.error()) {
+        <li class="empty-state" aria-live="polite">
+          @if (news.loading()) {
+            <strong>Gathering your stories</strong>
+            <p>Just a moment while we check the latest headlines.</p>
+          } @else if (news.activeCategory() === 'My Keywords' && !news.keywords().length) {
+            <strong>Your news, your interests</strong>
+            <p>Add a keyword above to start seeing stories you care about.</p>
+          } @else {
+            <strong>No stories here just yet</strong>
+            <p>Try another topic or refresh to check for new headlines.</p>
+          }
+        </li>
+      }
     }
   </ul>
 </section>

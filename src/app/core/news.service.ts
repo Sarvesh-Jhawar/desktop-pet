@@ -9,6 +9,17 @@ export interface NewsArticle {
   topic: string;
   pubDate: string;
   spoken: boolean;
+  link?: string;
+}
+
+function newsArticleLink(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 8192 || !URL.canParse(value)) return undefined;
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.hostname !== 'news.google.com' ||
+      url.port || url.username || url.password || !/^\/(?:rss\/)?articles\/[^/]+/.test(url.pathname)) {
+    return undefined;
+  }
+  return url.href;
 }
 
 export type NewsCategory =
@@ -124,7 +135,7 @@ export class NewsService implements OnDestroy {
         item && typeof item.id === 'string' && typeof item.title === 'string' &&
         typeof item.source === 'string' && typeof item.topic === 'string' &&
         typeof item.pubDate === 'string' && this.isToday(new Date(item.pubDate))
-      ).map(item => ({ ...item, spoken: spoken.has(item.id) }));
+      ).map(item => ({ ...item, link: newsArticleLink(item.link), spoken: spoken.has(item.id) }));
     } catch (error) {
       console.error('Could not load saved news:', error);
       return [];
@@ -202,7 +213,8 @@ export class NewsService implements OnDestroy {
         const title = parts.join(' - ').trim();
         if (!title) continue;
         articles.set(id, {
-          id, title, source, topic: category, pubDate: date.toISOString(), spoken: spoken.has(id)
+          id, title, source, topic: category, pubDate: date.toISOString(),
+          spoken: spoken.has(id), link: newsArticleLink(node.querySelector('link')?.textContent?.trim())
         });
       }
       if (requestId !== this.refreshId) return;

@@ -13,7 +13,7 @@ import { Timer } from '../timer/timer';
 import { HealthSettings } from '../health/health-settings';
 import { NewsFeedComponent } from '../news/news-feed';
 import { CalendarView } from './calendar-view';
-import { isDesktopRuntime, load } from '../../core/desktop-bridge';
+import { emit, invoke, isDesktopRuntime, load } from '../../core/desktop-bridge';
 import { ContributionService, DailyContribution } from '../../core/contribution.service';
 import { TaskStoreService } from '../../core/task-store.service';
 
@@ -30,6 +30,12 @@ interface HeatmapCell {
 interface HeatmapMonth {
   name: string;
   column: number;
+}
+
+interface HistoryBite {
+  year: number;
+  text: string;
+  sourceUrl: string;
 }
 
 type DashboardTab =
@@ -74,6 +80,9 @@ export class Dashboard implements OnInit {
   readonly profileName = signal('Sarvesh');
   readonly profileNameDraft = signal('Sarvesh');
   readonly profileStatus = signal('');
+  readonly historyBite = signal<HistoryBite | null>(null);
+  readonly historyLoading = signal(false);
+  readonly historyError = signal('');
 
   private readonly sound = inject(SoundService);
 
@@ -90,8 +99,80 @@ export class Dashboard implements OnInit {
   stashStatus = signal('');
 
   async ngOnInit(): Promise<void> {
+    void this.loadHistoryBite();
     await this.loadProfile();
     await this.refreshContributions();
+  }
+
+  async loadHistoryBite(): Promise<void> {
+    if (this.historyLoading()) return;
+    this.historyLoading.set(true);
+    this.historyError.set('');
+    const date = new Date();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    const sourceUrl = `https://en.wikipedia.org/wiki/${date.toLocaleString('en-US', { month: 'long' })}_${date.getDate()}#Events`;
+
+    try {
+      const response = await fetch(
+        `https://en.wikipedia.org/api/rest_v1/feed/onthisday/events/${month}/${day}`,
+        { signal: AbortSignal.timeout(15000) }
+      );
+      if (!response.ok) throw new Error(`Wikipedia returned HTTP ${response.status}.`);
+      const payload: unknown = await response.json();
+      if (typeof payload !== 'object' || payload === null || !('events' in payload) || !Array.isArray(payload.events)) {
+        throw new Error('Wikipedia returned an invalid events feed.');
+      }
+      const events = payload.events.filter((event: unknown): event is { year: number; text: string } =>
+        typeof event === 'object' && event !== null &&
+        'year' in event && typeof event.year === 'number' && Number.isInteger(event.year) &&
+        'text' in event && typeof event.text === 'string' &&
+        event.text.trim().length > 0 && event.text.trim().length <= 300
+      );
+      if (!events.length) throw new Error('Wikipedia returned no short events for today.');
+      const previous = this.historyBite();
+      const alternatives = events.filter(event =>
+        previous?.sourceUrl !== sourceUrl || event.year !== previous.year || event.text.trim() !== previous.text
+      );
+      const choices = alternatives.length ? alternatives : events;
+      const event = choices[Math.floor(Math.random() * choices.length)];
+      this.historyBite.set({ year: event.year, text: event.text.trim(), sourceUrl });
+    } catch (error) {
+      console.error('Could not load today in history:', error);
+      this.historyError.set('Could not load today’s event. Check your connection and try again.');
+    } finally {
+      this.historyLoading.set(false);
+    }
+  }
+
+  historyYear(year: number): string {
+    return year < 0 ? `${Math.abs(year)} BCE` : String(year);
+  }
+
+  async tellHistoryBite(): Promise<void> {
+    const bite = this.historyBite();
+    if (!bite || !this.desktopAvailable) return;
+    this.historyError.set('');
+    try {
+      await emit('quick-action-command', {
+        action: 'history-bite',
+        text: `On this day in ${this.historyYear(bite.year)}: ${bite.text}`
+      });
+    } catch (error) {
+      console.error('Could not send today’s event to Milly:', error);
+      this.historyError.set('Could not send this event to Milly. Please try again.');
+    }
+  }
+
+  async openHistorySource(event: MouseEvent, url: string): Promise<void> {
+    if (!this.desktopAvailable) return;
+    event.preventDefault();
+    try {
+      await invoke('history:open-source', { url });
+    } catch (error) {
+      console.error('Could not open history source:', error);
+      this.historyError.set('Could not open the source. Please try again.');
+    }
   }
 
   async loadProfile(): Promise<void> {

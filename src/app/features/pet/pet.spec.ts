@@ -63,6 +63,19 @@ describe('Pet', () => {
     expect(component).toBeTruthy();
   });
 
+  it('shows a dashboard history bite in Milly’s expanded bubble', async () => {
+    await component['handleQuickActionCommand']({
+      action: 'history-bite',
+      text: 'On this day in 1969: An event from history.'
+    });
+    expect(component.bubbleVisible()).toBe(true);
+    expect(component.speechBubbleMinimized()).toBe(false);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.speech-bubble-text').textContent).toContain(
+      'An event from history.'
+    );
+  });
+
   it('offers news actions in the read-out wheel and reads a headline', async () => {
     const news = TestBed.inject(NewsService);
     const read = vi.spyOn(news, 'readNextOrLatestNews').mockResolvedValue();

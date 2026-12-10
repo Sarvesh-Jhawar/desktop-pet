@@ -67,6 +67,35 @@
             </article>
           </div>
 
+          <section class="history-card" aria-labelledby="history-heading">
+            <header class="history-heading">
+              <div>
+                <p class="eyebrow">A little knowledge for your day</p>
+                <h2 id="history-heading">On This Day</h2>
+              </div>
+              <button type="button" class="activity-refresh" (click)="loadHistoryBite()" [disabled]="historyLoading()">
+                {{ historyLoading() ? 'Loading...' : 'Another event' }}
+              </button>
+            </header>
+            @if (historyLoading() && !historyBite()) {
+              <p class="history-message" role="status">Finding a moment from history...</p>
+            } @else if (historyBite(); as bite) {
+              <p class="history-event"><strong>{{ historyYear(bite.year) }}</strong> · {{ bite.text }}</p>
+              <div class="history-footer">
+                <small>
+                  Source: <a [href]="bite.sourceUrl" target="_blank" rel="noopener noreferrer" (click)="openHistorySource($event, bite.sourceUrl)">Wikipedia contributors</a>
+                  · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer" (click)="openHistorySource($event, 'https://creativecommons.org/licenses/by-sa/4.0/')">CC BY-SA 4.0</a>
+                </small>
+                @if (desktopAvailable) {
+                  <button type="button" class="activity-refresh" (click)="tellHistoryBite()">Tell Out</button>
+                }
+              </div>
+            }
+            @if (historyError()) {
+              <p class="history-message" role="alert">{{ historyError() }}</p>
+            }
+          </section>
+
           <section class="activity-card" aria-labelledby="activity-heading">
             <header class="activity-heading">
               <div>
