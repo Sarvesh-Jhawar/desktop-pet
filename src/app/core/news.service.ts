@@ -1,5 +1,5 @@
 import { Injectable, OnDestroy, signal } from '@angular/core';
-import { invoke, isDesktopRuntime } from './desktop-bridge';
+import { invoke, isDesktopRuntime, isDndActive } from './desktop-bridge';
 import { SpeechService } from './speech.service';
 
 export interface NewsArticle {
@@ -238,7 +238,7 @@ export class NewsService implements OnDestroy {
   ): Promise<void> {
     this.items.set(this.loadItems(this.activeCategory()));
     if (!this.items().length) await this.refreshTodayNews();
-    if (!shouldSpeak()) return;
+    if (!shouldSpeak() || isDndActive()) return;
     const list = this.items().filter(item => this.isToday(new Date(item.pubDate)))
       .sort((a, b) => Date.parse(b.pubDate) - Date.parse(a.pubDate))
       .slice(0, 5);

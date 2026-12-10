@@ -1,5 +1,5 @@
 import { Injectable, OnDestroy, signal } from '@angular/core';
-import { invoke, listen, UnlistenFn } from './desktop-bridge';
+import { invoke, isDndActive, listen, UnlistenFn } from './desktop-bridge';
 
 type SpeechStatus =
   | 'idle'
@@ -182,7 +182,7 @@ export class SpeechService implements OnDestroy {
     text: string,
     callbacks?: SpeechPlaybackCallbacks
   ): Promise<void> {
-    if (this.muted()) {
+    if (this.muted() || isDndActive()) {
       callbacks?.onPlaybackUnavailable?.();
       return;
     }

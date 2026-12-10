@@ -47,6 +47,11 @@ export class ClipboardStashService {
       throw new Error('Clipboard access was denied. Check permissions and try again.');
     }
 
+    return this.saveText(text);
+  }
+
+  saveText(rawText: string): ClipboardStashSlot {
+    const text = rawText;
     if (!text.trim()) throw new Error('The clipboard is empty.');
     if (text.length > MAX_TEXT_LENGTH) {
       throw new Error(`Clipboard text must be ${MAX_TEXT_LENGTH} characters or fewer.`);

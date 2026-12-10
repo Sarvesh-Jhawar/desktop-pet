@@ -7,6 +7,22 @@
     <div class="transparency-test-marker" aria-label="Transparency test marker"></div>
   }
 
+  @if (clipboardSuggestion(); as suggestion) {
+    <aside class="clipboard-prompt" role="region" aria-label="Clipboard helper">
+      <span class="clipboard-prompt-text">
+        {{ suggestion.kind === 'link' ? 'Copied a link' : 'Copied a date or time' }}
+      </span>
+      <div class="clipboard-prompt-actions">
+        <button type="button" (click)="saveClipboardToStash()">Save to Stash</button>
+        <button type="button" (click)="saveClipboardToNotes()">Save to Notes?</button>
+        @if (suggestion.scheduledAt) {
+          <button type="button" (click)="setClipboardReminder()">Set Reminder?</button>
+        }
+        <button type="button" class="clipboard-prompt-close" aria-label="Dismiss" (click)="dismissClipboardPrompt()">✕</button>
+      </div>
+    </aside>
+  }
+
   @if (health.activeHabit(); as habit) {
     <aside
       class="health-banner"

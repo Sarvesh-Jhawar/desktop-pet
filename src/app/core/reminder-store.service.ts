@@ -17,7 +17,9 @@ export class ReminderStoreService {
   }
 
   async getAll(): Promise<Reminder[]> {
-    const store = await this.getStore();
+    // Reload so reminders saved from other windows are not overwritten or missed.
+    this.store = await load('settings.json', { autoSave: false });
+    const store = this.store;
     return (await store.get<Reminder[]>(REMINDERS_KEY)) ?? [];
   }
 

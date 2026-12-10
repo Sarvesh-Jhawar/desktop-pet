@@ -1,3 +1,5 @@
+import { computed, signal } from '@angular/core';
+
 export type UnlistenFn = () => void;
 
 export interface DesktopEvent<T> {
@@ -42,6 +44,43 @@ export function isDesktopRuntime(): boolean {
   return Boolean(window.desktopPet);
 }
 
+export interface OsContext {
+  processName: string;
+  windowTitle: string;
+  isFullscreen: boolean;
+  isOnCall: boolean;
+}
+
+const DND_MANUAL_KEY = 'desktop-pet:dnd-manual';
+
+function readManualDnd(): boolean {
+  try {
+    return localStorage.getItem(DND_MANUAL_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export const osContext = signal<OsContext>({
+  processName: '',
+  windowTitle: '',
+  isFullscreen: false,
+  isOnCall: false
+});
+export const manualDnd = signal(readManualDnd());
+export const isDndActive = computed(
+  () => manualDnd() || osContext().isFullscreen || osContext().isOnCall
+);
+
+export function setManualDnd(enabled: boolean): void {
+  manualDnd.set(enabled);
+  try {
+    localStorage.setItem(DND_MANUAL_KEY, String(enabled));
+  } catch {
+    // The override still applies for this session.
+  }
+}
+
 export function invoke<T>(
   command: string,
   args?: Record<string, unknown>
@@ -73,6 +112,14 @@ export function listen<T>(
   };
   window.addEventListener(eventName, handler);
   return Promise.resolve(() => window.removeEventListener(eventName, handler));
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === DND_MANUAL_KEY) manualDnd.set(readManualDnd());
+  });
+  void listen<OsContext>('os-context-update', event => osContext.set(event.payload))
+    .catch(error => console.error('Failed to listen for OS context updates:', error));
 }
 
 export interface Store {

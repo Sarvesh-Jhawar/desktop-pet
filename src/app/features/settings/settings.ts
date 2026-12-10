@@ -6,7 +6,7 @@ import {
   computed,
   signal
 } from '@angular/core';
-import { disable, emit, enable, isEnabled, load } from '../../core/desktop-bridge';
+import { disable, emit, enable, isEnabled, load, manualDnd, setManualDnd } from '../../core/desktop-bridge';
 import { isSpeechModel, SpeechService } from '../../core/speech.service';
 import {
   isCustomPetBodyColor,
@@ -32,6 +32,11 @@ export class Settings implements OnInit {
   readonly speech = inject(SpeechService);
   readonly bodyColors = PET_BODY_COLORS;
   readonly bodyDesigns = PET_DESIGNS;
+  readonly manualDnd = manualDnd;
+
+  toggleManualDnd(): void {
+    setManualDnd(!manualDnd());
+  }
 
   autostartEnabled = signal(false);
   alwaysOnTop = signal(true);

@@ -1,5 +1,5 @@
 import { Injectable, OnDestroy, inject, signal } from '@angular/core';
-import { emit, isDesktopRuntime, listen, load, Store } from './desktop-bridge';
+import { emit, isDesktopRuntime, isDndActive, listen, load, Store } from './desktop-bridge';
 import { interval, Subscription } from 'rxjs';
 import { ActivityTrackerService } from './activity-tracker.service';
 
@@ -313,7 +313,7 @@ export class HealthHabitService implements OnDestroy {
       return;
     }
 
-    if (this.microBreakActive()) return;
+    if (this.microBreakActive() || isDndActive()) return;
     if (this.activity.getIdleMinutes() >= ACTIVE_IDLE_LIMIT_MINUTES) return;
 
     const settings = this.settings();

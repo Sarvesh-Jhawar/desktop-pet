@@ -7,6 +7,7 @@ use tauri::{
     WindowEvent,
 };
 
+mod os_context;
 mod speech;
 
 #[tauri::command]
@@ -87,6 +88,8 @@ pub fn run() {
                     }
                 });
             }
+
+            os_context::spawn_monitor(app.handle().clone());
 
             // --- System tray setup ---
             let show_item = MenuItem::with_id(app, "show", "Show Pet", true, None::<&str>)?;

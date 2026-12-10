@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, globalShortcut, ipcMain, screen, shell } = require('electron');
 const { watch: watchFileSystem } = require('node:fs');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
@@ -28,6 +28,9 @@ let noteExportDirectory;
 let noteExportDirectoryWatcher;
 let noteExportDirectoryWatcherPath;
 let noteExportWatchTimer;
+let osContextProcess;
+let quickCaptureWindow;
+let clipboardTimer;
 
 function emitToWindows(event, payload) {
   for (const window of windows) {
@@ -539,6 +542,10 @@ function configureIpc() {
   });
 
   ipcMain.handle('open_dashboard', () => createDashboard());
+  ipcMain.handle('quick-capture:close', event => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (window && !window.isDestroyed()) window.close();
+  });
   ipcMain.handle('news:open', () => createNewsWindow());
   ipcMain.handle('history:open-source', async (_event, { url } = {}) => {
     if (typeof url !== 'string') throw new Error('Invalid history source URL.');
@@ -750,6 +757,114 @@ function stopSpeech() {
   }
 }
 
+const CALL_PROCESSES = ['zoom.exe', 'ms-teams.exe', 'discord.exe'];
+const CALL_TITLES = ['meet -', 'discord', 'huddle', 'zoom meeting'];
+
+function isCall(processName, windowTitle) {
+  const processLower = processName.toLowerCase();
+  const titleLower = windowTitle.toLowerCase();
+  return CALL_PROCESSES.includes(processLower)
+    || CALL_TITLES.some(pattern => titleLower.includes(pattern));
+}
+
+function startOsContextMonitor() {
+  if (process.platform !== 'win32') return;
+  const scriptPath = path.join(__dirname, 'os-context.ps1');
+  const script = app.isPackaged
+    ? scriptPath.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`)
+    : scriptPath;
+  let lastKey;
+  osContextProcess = spawn('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script
+  ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  osContextProcess.on('error', error => console.error('OS context monitor failed:', error));
+  osContextProcess.stderr.on('data', data => console.error('OS context monitor:', data.toString().trim()));
+  osContextProcess.on('exit', () => { osContextProcess = undefined; });
+  createInterface({ input: osContextProcess.stdout }).on('line', line => {
+    try {
+      const raw = JSON.parse(line);
+      const context = {
+        processName: String(raw.processName ?? ''),
+        windowTitle: String(raw.windowTitle ?? ''),
+        isFullscreen: raw.isFullscreen === true
+      };
+      context.isOnCall = isCall(context.processName, context.windowTitle);
+      const key = JSON.stringify(context);
+      if (key === lastKey) return;
+      lastKey = key;
+      emitToWindows('os-context-update', context);
+    } catch (error) {
+      console.error('Invalid OS context event:', error);
+    }
+  });
+}
+
+async function toggleQuickCapture() {
+  if (quickCaptureWindow && !quickCaptureWindow.isDestroyed()) {
+    quickCaptureWindow.close();
+    return;
+  }
+  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const width = 560;
+  const height = 72;
+  const capture = createPreloadWindow({
+    width,
+    height,
+    x: Math.round(workArea.x + (workArea.width - width) / 2),
+    y: Math.round(workArea.y + (workArea.height - height) / 2),
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    resizable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    show: false
+  });
+  quickCaptureWindow = capture;
+  capture.setAlwaysOnTop(true, 'screen-saver');
+  capture.on('blur', () => {
+    if (!capture.isDestroyed()) capture.close();
+  });
+  capture.on('closed', () => {
+    if (quickCaptureWindow === capture) quickCaptureWindow = undefined;
+  });
+  try {
+    await loadAppRoute(capture, 'quick-capture');
+  } catch (error) {
+    if (!capture.isDestroyed()) capture.destroy();
+    throw error;
+  }
+  if (!capture.isDestroyed()) {
+    capture.show();
+    capture.focus();
+  }
+}
+
+async function startClipboardWatcher() {
+  const readClipboard = async () => {
+    // Awaiting also covers Electron builds where readText is asynchronous.
+    const value = await clipboard.readText();
+    return typeof value === 'string' ? value : '';
+  };
+  let lastText = await readClipboard().catch(() => '');
+  let reading = false;
+  clipboardTimer = setInterval(async () => {
+    if (reading) return;
+    reading = true;
+    try {
+      const text = await readClipboard();
+      if (text === lastText) return;
+      lastText = text;
+      if (text.trim() && text.length <= 4000) emitToWindows('clipboard-copied', { text });
+    } catch (error) {
+      console.error('Clipboard watcher could not read the clipboard:', error);
+    } finally {
+      reading = false;
+    }
+  }, 1000);
+}
+
 function createTray() {
   const iconPath = path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png');
   tray = new Tray(iconPath);
@@ -768,6 +883,13 @@ app.whenReady().then(async () => {
   if (!app.isPackaged) await ensureDevServer();
   await createPet();
   createTray();
+  startOsContextMonitor();
+  void startClipboardWatcher().catch(error => console.error('Clipboard watcher failed to start:', error));
+  if (!globalShortcut.register('CommandOrControl+Shift+M', () => {
+    toggleQuickCapture().catch(error => console.error('Quick capture failed to open:', error));
+  })) {
+    console.warn('Could not register the Ctrl+Shift+M quick capture shortcut.');
+  }
   app.on('activate', () => {
     if (!petWindow || petWindow.isDestroyed()) void createPet();
     else petWindow.showInactive();
@@ -779,7 +901,10 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  globalShortcut.unregisterAll();
+  if (clipboardTimer) clearInterval(clipboardTimer);
   if (globalCursorTimer) clearInterval(globalCursorTimer);
   stopSpeech();
+  if (osContextProcess && !osContextProcess.killed) osContextProcess.kill();
   if (devServer && !devServer.killed) devServer.kill();
 });

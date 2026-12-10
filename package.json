@@ -12,6 +12,11 @@
     "electron:dev": "electron ."
   },
   "private": true,
+  "build": {
+    "asarUnpack": [
+      "electron/os-context.ps1"
+    ]
+  },
   "packageManager": "npm@11.19.1",
   "dependencies": {
     "@angular/common": "^21.2.0",

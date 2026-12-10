@@ -99,3 +99,51 @@
     animation: none;
   }
 }
+
+.clipboard-prompt {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  z-index: 100001;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  width: min(236px, calc(100vw - 12px));
+  padding: 8px 10px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(67, 109, 146, 0.25);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.97);
+  color: #263548;
+  font-size: 12px;
+  box-shadow: 0 6px 22px rgba(22, 38, 59, 0.2);
+  animation: health-banner-enter 220ms ease-out both;
+  pointer-events: auto;
+}
+
+.clipboard-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.clipboard-prompt-actions button {
+  padding: 3px 8px;
+  border: 1px solid #72aeda;
+  border-radius: 999px;
+  background: #fff;
+  color: #263548;
+  font: inherit;
+  cursor: pointer;
+}
+
+.clipboard-prompt-actions button:hover,
+.clipboard-prompt-actions button:focus-visible {
+  background: #e8f3fb;
+}
+
+.clipboard-prompt-close {
+  margin-left: auto;
+  border-color: transparent !important;
+}

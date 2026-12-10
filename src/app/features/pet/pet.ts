@@ -28,6 +28,8 @@ import {
 } from '../../core/desktop-bridge';
 
 import { ReminderSchedulerService } from '../../core/reminder-scheduler.service';
+import { analyzeClipboard } from '../../core/clipboard-helper';
+import type { ClipboardSuggestion } from '../../core/clipboard-helper';
 import { ReminderStoreService } from '../../core/reminder-store.service';
 import { Reminder } from '../../shared/reminder.model';
 import { TimerService, TimerState } from '../../core/timer.service';
@@ -56,6 +58,7 @@ import {
   HealthHabitService,
   HealthHabitTrigger
 } from '../../core/health-habit.service';
+import { ActivityTrackerService } from '../../core/activity-tracker.service';
 import { Task } from '../../shared/task.model';
 
 type PetSize = 'small' | 'medium' | 'large';
@@ -289,6 +292,8 @@ export class Pet implements OnInit, OnDestroy {
   private readonly taskStore = inject(TaskStoreService);
 
   readonly health = inject(HealthHabitService);
+  private readonly activityTracker = inject(ActivityTrackerService);
+  private lastNudgeMessage = '';
 
   private readonly isDesktopShell =
     isDesktopRuntime();
@@ -327,6 +332,9 @@ export class Pet implements OnInit, OnDestroy {
   private riveLoaded = false;
   private backgroundRemovalFrame?: number;
   private unlistenGlobalCursor?: () => void;
+  private unlistenClipboard?: () => void;
+  private clipboardPromptTimeout?: ReturnType<typeof setTimeout>;
+  readonly clipboardSuggestion = signal<ClipboardSuggestion | null>(null);
 
   @ViewChild('petCanvas', { static: true })
   canvasRef!: ElementRef<HTMLCanvasElement>;
@@ -566,6 +574,13 @@ export class Pet implements OnInit, OnDestroy {
     }
 
     if (this.isDesktopShell) {
+      void listen<{ text: string }>('clipboard-copied', event => {
+        this.showClipboardPrompt(event.payload.text);
+      }).then(unlisten => {
+        this.unlistenClipboard = unlisten;
+      }).catch(error => console.error('Could not watch for copied text:', error));
+      this.activityTracker.onDistractionNudge = () => this.onDistractionNudge();
+      this.activityTracker.startDistractionWatch();
       this.health.onHabitStarted = habit => this.onHealthHabitStarted(habit);
       this.health.onHabitCompleted = (habit, completed) =>
         this.onHealthHabitCompleted(habit, completed);
@@ -3173,7 +3188,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     const target = event.target;
     const onInteractiveOverlay =
       target instanceof Element &&
-      Boolean(target.closest('.quick-action-wheel, .speech-bubble, .health-banner'));
+      Boolean(target.closest('.quick-action-wheel, .speech-bubble, .health-banner, .clipboard-prompt'));
     const canvas = this.displayCanvasRef.nativeElement;
     const bounds = canvas.getBoundingClientRect();
     const x = Math.floor((event.clientX - bounds.left) * canvas.width / bounds.width);
@@ -3408,6 +3423,80 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
       console.error('Failed to show Milly for a health reminder:', error);
     });
     void this.enqueueSpeech(habit.message, habit.durationSeconds * 1000);
+  }
+
+  private showClipboardPrompt(text: string): void {
+    const suggestion = analyzeClipboard(text);
+    if (!suggestion) return;
+    this.clipboardSuggestion.set(suggestion);
+    if (this.clipboardPromptTimeout) clearTimeout(this.clipboardPromptTimeout);
+    this.clipboardPromptTimeout = setTimeout(() => this.dismissClipboardPrompt(), 10_000);
+  }
+
+  dismissClipboardPrompt(): void {
+    if (this.clipboardPromptTimeout) clearTimeout(this.clipboardPromptTimeout);
+    this.clipboardPromptTimeout = undefined;
+    this.clipboardSuggestion.set(null);
+  }
+
+  saveClipboardToStash(): void {
+    const suggestion = this.clipboardSuggestion();
+    if (!suggestion) return;
+    try {
+      this.clipboardStash.saveText(suggestion.text);
+      this.sound.play('clipboardGrab');
+      this.showBubble('Saved to your Clipboard Stash.', 2500);
+    } catch (error) {
+      this.showBubble(error instanceof Error ? error.message : 'Could not save to the stash.', 3500);
+    }
+    this.dismissClipboardPrompt();
+  }
+
+  saveClipboardToNotes(): void {
+    const suggestion = this.clipboardSuggestion();
+    if (!suggestion) return;
+    const note = this.notesService.createNote();
+    this.notesService.updateTitle(note.id, suggestion.kind === 'link' ? 'Saved link' : 'Saved date');
+    this.notesService.updateContent(note.id, suggestion.text);
+    this.sound.play('noteSaved');
+    this.showBubble(this.notesService.storageError() || 'Saved to Quick Notes.', 2500);
+    this.dismissClipboardPrompt();
+  }
+
+  async setClipboardReminder(): Promise<void> {
+    const suggestion = this.clipboardSuggestion();
+    if (!suggestion?.scheduledAt) return;
+    try {
+      await this.reminderStore.create(suggestion.text.slice(0, 80), suggestion.scheduledAt.toISOString());
+      await emit('reminders-updated');
+      this.sound.play('taskComplete');
+      this.showBubble(`I’ll remind you at ${suggestion.scheduledAt.toLocaleString([], {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+      })}.`, 3500);
+    } catch (error) {
+      console.error('Failed to add a reminder from the clipboard:', error);
+      this.showBubble('I could not save that reminder. Please try again.', 3500);
+    }
+    this.dismissClipboardPrompt();
+  }
+
+  private onDistractionNudge(): void {
+    this.petRules.setTemporaryOverride(true);
+    this.petState.setState('excited');
+    const messages = [
+      'Your focus timer is still running, but it looks like you got distracted. Let’s get back to it!',
+      'Hey, your focus timer is on and you’ve drifted away. Ready to jump back in?',
+      'Psst, your timer is still counting down. Time to refocus!',
+      'Distraction alert! Your focus session isn’t over yet.'
+    ];
+    const candidates = messages.filter(message => message !== this.lastNudgeMessage);
+    this.lastNudgeMessage = candidates[Math.floor(Math.random() * candidates.length)];
+    void this.enqueueSpeech(this.lastNudgeMessage, 7000);
+    setTimeout(() => {
+      this.petState.resetToIdle();
+      this.petRules.setTemporaryOverride(false);
+    }, 4000);
   }
 
   private onHealthHabitCompleted(habit: ActiveHealthHabit, completed: boolean): void {
@@ -3645,9 +3734,13 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.unlistenPetBodyColorChanged?.();
     this.unlistenPetBodyDesignsChanged?.();
     this.unlistenPetFocus?.();
+    this.unlistenClipboard?.();
+    if (this.clipboardPromptTimeout) clearTimeout(this.clipboardPromptTimeout);
     this.unlistenGlobalCursor?.();
     this.health.stop();
     this.health.onHabitStarted = undefined;
+    this.activityTracker.onDistractionNudge = undefined;
+    this.activityTracker.stopDistractionWatch();
     this.health.onHabitCompleted = undefined;
     this.health.onMicroBreakFinished = undefined;
     this.timerService.onComplete = undefined;

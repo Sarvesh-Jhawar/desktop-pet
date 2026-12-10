@@ -37,6 +37,15 @@
     <span>Eyes follow cursor across the screen</span>
   </label>
 
+  <label class="setting-row">
+    <input
+      type="checkbox"
+      [checked]="manualDnd()"
+      (change)="toggleManualDnd()"
+    />
+    <span>Do Not Disturb (silence voice and reminders)</span>
+  </label>
+
   <section class="body-color-controls" aria-labelledby="body-color-heading">
     <h2 id="body-color-heading">Milly’s Body Color</h2>
     <h3 class="color-subheading">Standard colors</h3>
