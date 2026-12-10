@@ -1,6 +1,13 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('desktopPet', {
+  getPathForFile: file => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
   invoke: (command, args) => ipcRenderer.invoke(command, args),
   emit: (event, payload) => ipcRenderer.invoke('desktop:event', { event, payload }),
   listen: (event, callback) => {

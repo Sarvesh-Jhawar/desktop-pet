@@ -7,6 +7,42 @@
     <div class="transparency-test-marker" aria-label="Transparency test marker"></div>
   }
 
+  @if (pocketDragOver()) {
+    <div class="pocket-drop-hint" aria-hidden="true">Drop to pocket</div>
+  }
+
+  @if (pocketOpen()) {
+    <aside class="pocket-shelf" role="region" aria-label="Pocket">
+      <header class="pocket-header">
+        <strong>Pocket</strong>
+        <span class="pocket-actions">
+          @if (pocket.items().length) {
+            <button type="button" (click)="pocket.clear()">Clear</button>
+          }
+          <button type="button" aria-label="Close Pocket" (click)="closePocket()">✕</button>
+        </span>
+      </header>
+      @if (pocket.items().length) {
+        <ul class="pocket-list">
+          @for (item of pocket.items(); track item.id) {
+            <li class="pocket-item" [attr.draggable]="item.kind === 'file'" (dragstart)="onPocketItemDragStart($event, item)">
+              <button type="button" class="pocket-open" [title]="item.name + ' — ' + item.category" (click)="openPocketItem(item)">
+                <span aria-hidden="true">{{ pocketIcon(item) }}</span>
+                <span class="pocket-name">{{ item.name }}</span>
+              </button>
+              @if (item.kind === 'file') {
+                <button type="button" aria-label="Show in folder" title="Show in folder" (click)="revealPocketItem(item)">📂</button>
+              }
+              <button type="button" aria-label="Remove from Pocket" (click)="removePocketItem(item)">✕</button>
+            </li>
+          }
+        </ul>
+      } @else {
+        <p class="pocket-empty">Drag files, screenshots, or links onto me.</p>
+      }
+    </aside>
+  }
+
   @if (clipboardSuggestion(); as suggestion) {
     <aside class="clipboard-prompt" role="region" aria-label="Clipboard helper">
       <span class="clipboard-prompt-text">

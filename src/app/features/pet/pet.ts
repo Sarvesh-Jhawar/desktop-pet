@@ -29,6 +29,8 @@ import {
 
 import { ReminderSchedulerService } from '../../core/reminder-scheduler.service';
 import { analyzeClipboard } from '../../core/clipboard-helper';
+import { PocketService } from '../../core/pocket.service';
+import type { PocketItem } from '../../core/pocket.service';
 import type { ClipboardSuggestion } from '../../core/clipboard-helper';
 import { ReminderStoreService } from '../../core/reminder-store.service';
 import { Reminder } from '../../shared/reminder.model';
@@ -276,6 +278,11 @@ export class Pet implements OnInit, OnDestroy {
   private readonly sound = inject(SoundService);
 
   readonly clipboardStash = inject(ClipboardStashService);
+  readonly pocket = inject(PocketService);
+  readonly pocketOpen = signal(false);
+  readonly pocketDragOver = signal(false);
+  private pocketHideTimeout?: ReturnType<typeof setTimeout>;
+  private unlistenPocketToggle?: () => void;
 
   readonly notesService = inject(NotesService);
 
@@ -579,6 +586,12 @@ export class Pet implements OnInit, OnDestroy {
       }).then(unlisten => {
         this.unlistenClipboard = unlisten;
       }).catch(error => console.error('Could not watch for copied text:', error));
+      void listen('pocket-toggle', () => this.togglePocket()).then(unlisten => {
+        this.unlistenPocketToggle = unlisten;
+      }).catch(error => console.error('Could not watch for the Pocket shortcut:', error));
+      window.addEventListener('dragover', this.onPocketDragOver);
+      window.addEventListener('dragleave', this.onPocketDragLeave);
+      window.addEventListener('drop', this.onPocketDrop);
       this.activityTracker.onDistractionNudge = () => this.onDistractionNudge();
       this.activityTracker.startDistractionWatch();
       this.health.onHabitStarted = habit => this.onHealthHabitStarted(habit);
@@ -3188,7 +3201,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     const target = event.target;
     const onInteractiveOverlay =
       target instanceof Element &&
-      Boolean(target.closest('.quick-action-wheel, .speech-bubble, .health-banner, .clipboard-prompt'));
+      Boolean(target.closest('.quick-action-wheel, .speech-bubble, .health-banner, .clipboard-prompt, .pocket-shelf'));
     const canvas = this.displayCanvasRef.nativeElement;
     const bounds = canvas.getBoundingClientRect();
     const x = Math.floor((event.clientX - bounds.left) * canvas.width / bounds.width);
@@ -3481,6 +3494,92 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.dismissClipboardPrompt();
   }
 
+  private readonly onPocketDragOver = (event: DragEvent): void => {
+    if (!event.dataTransfer) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    this.pocketDragOver.set(true);
+  };
+
+  private readonly onPocketDragLeave = (event: DragEvent): void => {
+    if (!event.relatedTarget) this.pocketDragOver.set(false);
+  };
+
+  private readonly onPocketDrop = (event: DragEvent): void => {
+    event.preventDefault();
+    this.pocketDragOver.set(false);
+    if (!event.dataTransfer) return;
+    void this.pocket.addFromDrop(event.dataTransfer).then(result => {
+      if (result.added > 0) {
+        this.sound.play('clipboardGrab');
+        this.openPocket();
+        this.showBubble(
+          result.added === 1 ? 'Tucked that into my pocket!' : `Tucked ${result.added} things into my pocket!`,
+          2500
+        );
+      } else {
+        this.showBubble('I can only pocket files, screenshots, and web links.', 3500);
+      }
+      if (result.skipped > 0 && result.added > 0) {
+        this.showBubble(`${result.skipped} item(s) could not be added (folders or files over 100 MB).`, 4000);
+      }
+    }).catch(error => {
+      console.error('Pocket drop failed:', error);
+      this.showBubble('I could not pocket that. Please try again.', 3500);
+    });
+  };
+
+  togglePocket(): void {
+    if (this.pocketOpen()) this.closePocket();
+    else this.openPocket(false);
+  }
+
+  openPocket(autoHide = true): void {
+    this.pocketOpen.set(true);
+    if (this.pocketHideTimeout) clearTimeout(this.pocketHideTimeout);
+    this.pocketHideTimeout = autoHide
+      ? setTimeout(() => this.closePocket(), 15_000)
+      : undefined;
+  }
+
+  closePocket(): void {
+    if (this.pocketHideTimeout) clearTimeout(this.pocketHideTimeout);
+    this.pocketHideTimeout = undefined;
+    this.pocketOpen.set(false);
+  }
+
+  pocketIcon(item: PocketItem): string {
+    if (item.kind === 'link') return '🔗';
+    switch (item.category) {
+      case 'Screenshots':
+      case 'Images': return '🖼️';
+      case 'PDFs': return '📕';
+      case 'Documents': return '📄';
+      default: return '📦';
+    }
+  }
+
+  onPocketItemDragStart(event: DragEvent, item: PocketItem): void {
+    if (item.kind !== 'file') return;
+    event.preventDefault();
+    void this.pocket.startDrag(item.id).catch(error => console.error('Pocket drag failed:', error));
+  }
+
+  openPocketItem(item: PocketItem): void {
+    void this.pocket.open(item.id).catch(error => {
+      console.error('Could not open the Pocket item:', error);
+      this.showBubble('I could not open that item.', 3000);
+    });
+  }
+
+  revealPocketItem(item: PocketItem): void {
+    void this.pocket.reveal(item.id).catch(error => console.error('Could not show the Pocket item:', error));
+  }
+
+  removePocketItem(item: PocketItem): void {
+    void this.pocket.remove(item.id).catch(error => console.error('Could not remove the Pocket item:', error));
+  }
+
   private onDistractionNudge(): void {
     this.petRules.setTemporaryOverride(true);
     this.petState.setState('excited');
@@ -3735,6 +3834,11 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.unlistenPetBodyDesignsChanged?.();
     this.unlistenPetFocus?.();
     this.unlistenClipboard?.();
+    this.unlistenPocketToggle?.();
+    if (this.pocketHideTimeout) clearTimeout(this.pocketHideTimeout);
+    window.removeEventListener('dragover', this.onPocketDragOver);
+    window.removeEventListener('dragleave', this.onPocketDragLeave);
+    window.removeEventListener('drop', this.onPocketDrop);
     if (this.clipboardPromptTimeout) clearTimeout(this.clipboardPromptTimeout);
     this.unlistenGlobalCursor?.();
     this.health.stop();

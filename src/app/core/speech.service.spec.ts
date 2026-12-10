@@ -32,7 +32,8 @@ describe('SpeechService', () => {
       onGlobalCursorMove: vi.fn(() => () => {}),
       onCloseRequested: vi.fn(() => () => {}),
       setIgnoreMouseEvents: vi.fn().mockResolvedValue(undefined),
-      moveDragging: vi.fn().mockResolvedValue(undefined)
+      moveDragging: vi.fn().mockResolvedValue(undefined),
+      getPathForFile: vi.fn().mockReturnValue('')
     };
     service = new SpeechService();
   });

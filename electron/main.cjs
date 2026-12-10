@@ -1,4 +1,5 @@
-const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, globalShortcut, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, globalShortcut, ipcMain, nativeImage, screen, shell } = require('electron');
+const { createPocket } = require('./pocket.cjs');
 const { watch: watchFileSystem } = require('node:fs');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
@@ -546,6 +547,63 @@ function configureIpc() {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window && !window.isDestroyed()) window.close();
   });
+  const pocket = createPocket(path.join(app.getPath('userData'), 'pocket'));
+  const pocketIcons = new Map();
+  const notifyPocket = () => emitToWindows('pocket-updated', {});
+  ipcMain.handle('pocket:list', () => pocket.list());
+  ipcMain.handle('pocket:add-files', async (_event, { paths } = {}) => {
+    if (!Array.isArray(paths) || !paths.every(item => typeof item === 'string' && path.isAbsolute(item))) {
+      throw new Error('Invalid dropped files.');
+    }
+    const result = await pocket.addFiles(paths.slice(0, 20));
+    notifyPocket();
+    return result;
+  });
+  ipcMain.handle('pocket:add-image', async (_event, { bytes, mimeType } = {}) => {
+    if (!(bytes instanceof ArrayBuffer || ArrayBuffer.isView(bytes))) throw new Error('Invalid image data.');
+    const item = await pocket.addImage(bytes, mimeType);
+    notifyPocket();
+    return item;
+  });
+  ipcMain.handle('pocket:add-link', async (_event, { url } = {}) => {
+    if (typeof url !== 'string') throw new Error('Invalid link.');
+    const item = await pocket.addLink(url);
+    notifyPocket();
+    return item;
+  });
+  ipcMain.handle('pocket:open', async (_event, { id } = {}) => {
+    const item = await pocket.find(String(id));
+    if (item.kind === 'link') await shell.openExternal(item.url);
+    else {
+      const error = await shell.openPath(item.path);
+      if (error) throw new Error(error);
+    }
+  });
+  ipcMain.handle('pocket:reveal', async (_event, { id } = {}) => {
+    const item = await pocket.find(String(id));
+    if (item.kind === 'file') shell.showItemInFolder(item.path);
+  });
+  ipcMain.handle('pocket:remove', async (_event, { id } = {}) => {
+    await pocket.remove(String(id));
+    pocketIcons.delete(String(id));
+    notifyPocket();
+  });
+  ipcMain.handle('pocket:clear', async () => {
+    await pocket.clear();
+    pocketIcons.clear();
+    notifyPocket();
+  });
+  ipcMain.handle('pocket:start-drag', async (event, { id } = {}) => {
+    const item = await pocket.find(String(id));
+    if (item.kind !== 'file') return;
+    if (!pocketIcons.has(item.id)) {
+      const icon = await app.getFileIcon(item.path).catch(() => nativeImage.createEmpty());
+      pocketIcons.set(item.id, icon.isEmpty() ? nativeImage.createFromDataURL(
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+      ) : icon);
+    }
+    event.sender.startDrag({ file: item.path, icon: pocketIcons.get(item.id) });
+  });
   ipcMain.handle('news:open', () => createNewsWindow());
   ipcMain.handle('history:open-source', async (_event, { url } = {}) => {
     if (typeof url !== 'string') throw new Error('Invalid history source URL.');
@@ -889,6 +947,9 @@ app.whenReady().then(async () => {
     toggleQuickCapture().catch(error => console.error('Quick capture failed to open:', error));
   })) {
     console.warn('Could not register the Ctrl+Shift+M quick capture shortcut.');
+  }
+  if (!globalShortcut.register('CommandOrControl+Shift+P', () => emitToWindows('pocket-toggle', {}))) {
+    console.warn('Could not register the Ctrl+Shift+P Pocket shortcut.');
   }
   app.on('activate', () => {
     if (!petWindow || petWindow.isDestroyed()) void createPet();

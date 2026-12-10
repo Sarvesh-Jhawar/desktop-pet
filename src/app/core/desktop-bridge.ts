@@ -32,6 +32,11 @@ interface ElectronBridge {
   onCloseRequested(callback: () => void): UnlistenFn;
   setIgnoreMouseEvents(ignore: boolean): Promise<void>;
   moveDragging(x: number, y: number): Promise<void>;
+  getPathForFile(file: File): string;
+}
+
+export function getDroppedFilePath(file: File): string {
+  return window.desktopPet?.getPathForFile(file) ?? '';
 }
 
 declare global {
