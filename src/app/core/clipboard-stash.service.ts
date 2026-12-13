@@ -1,4 +1,7 @@
 import { Injectable, signal } from '@angular/core';
+import { isDndActive, ocrClipboardImage } from './desktop-bridge';
+import { detectClipboardAction, detectQrClipboardAction, ClipboardAction } from './clipboard-action-detector';
+import { writeClipboardText } from './clipboard-helper';
 
 export interface ClipboardStashSlot {
   id: string;
@@ -27,10 +30,80 @@ function isClipboardStashSlot(value: unknown): value is ClipboardStashSlot {
 export class ClipboardStashService {
   readonly slots = signal<ClipboardStashSlot[]>([]);
   readonly loadError = signal('');
+  readonly activePill = signal<ClipboardAction | null>(null);
+  private lastSelfCopiedText: string | null = null;
 
   constructor() {
     this.loadSlots();
     globalThis.addEventListener('storage', this.onStorageChange);
+  }
+
+  evaluateNewClipboardText(newText: string): void {
+    if (isDndActive()) {
+      this.activePill.set(null);
+      return;
+    }
+    if (this.isSelfCopy(newText)) {
+      this.lastSelfCopiedText = null;
+      return;
+    }
+    this.lastSelfCopiedText = null;
+    this.activePill.set(detectClipboardAction(newText));
+  }
+
+  /** Extracts text from the clipboard image, copies it, and offers to read it aloud. Returns the word count. */
+  async scanClipboardImageText(): Promise<number> {
+    const text = (await ocrClipboardImage()).trim();
+    if (!text) return 0;
+    this.lastSelfCopiedText = text;
+    try {
+      await writeClipboardText(text);
+    } catch (error) {
+      this.lastSelfCopiedText = null;
+      throw error;
+    }
+    const words = text.split(/\s+/).length;
+    this.activePill.set(isDndActive() ? null : {
+      kind: 'read-aloud',
+      label: 'Read Aloud',
+      preview: `${words} ${words === 1 ? 'word' : 'words'} extracted`,
+      outputText: text
+    });
+    return words;
+  }
+
+  private isSelfCopy(text: string): boolean {
+    const normalize = (value: string): string => value.replace(/\r\n/g, '\n').trim();
+    return this.lastSelfCopiedText !== null && normalize(text) === normalize(this.lastSelfCopiedText);
+  }
+
+  evaluateQrText(text: string | null): void {
+    if (isDndActive()) {
+      this.activePill.set(null);
+    } else if (text === null) {
+      this.activePill.set({ kind: 'ocr', label: 'Extract Text', preview: 'Image copied', outputText: '' });
+    } else {
+      this.activePill.set(detectQrClipboardAction(text));
+    }
+  }
+
+  async executeActivePill(): Promise<void> {
+    const pill = this.activePill();
+    if (!pill) return;
+    if (pill.kind === 'read-aloud' || pill.kind === 'ocr') throw new Error('This action cannot be copied.');
+    this.lastSelfCopiedText = pill.outputText;
+    try {
+      await writeClipboardText(pill.outputText);
+      this.activePill.set(null);
+    } catch (error) {
+      if (this.lastSelfCopiedText === pill.outputText) this.lastSelfCopiedText = null;
+      console.error('Could not copy the clipboard action:', error);
+      throw error;
+    }
+  }
+
+  dismissActivePill(): void {
+    this.activePill.set(null);
   }
 
   async grabCurrentClipboard(): Promise<ClipboardStashSlot> {

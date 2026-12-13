@@ -180,7 +180,8 @@ export class SpeechService implements OnDestroy {
 
   async speak(
     text: string,
-    callbacks?: SpeechPlaybackCallbacks
+    callbacks?: SpeechPlaybackCallbacks,
+    model?: SpeechModel
   ): Promise<void> {
     if (this.muted() || isDndActive()) {
       callbacks?.onPlaybackUnavailable?.();
@@ -211,7 +212,7 @@ export class SpeechService implements OnDestroy {
     try {
       const requestId = await invoke<number>('speech_speak', {
         text: normalizedText,
-        model: this.model()
+        model: model ?? this.model()
       });
       if (requestSerial !== this.requestSerial) {
         callbacks?.onPlaybackCancelled?.();
@@ -242,7 +243,8 @@ export class SpeechService implements OnDestroy {
 
   async speakAndWait(
     text: string,
-    callbacks?: SpeechPlaybackCallbacks
+    callbacks?: SpeechPlaybackCallbacks,
+    model?: SpeechModel
   ): Promise<void> {
     if (this.muted()) {
       callbacks?.onPlaybackUnavailable?.();
@@ -269,7 +271,7 @@ export class SpeechService implements OnDestroy {
     };
 
     try {
-      await this.speak(text, wrappedCallbacks);
+      await this.speak(text, wrappedCallbacks, model);
       await playbackComplete;
     } catch (error) {
       resolvePlayback();

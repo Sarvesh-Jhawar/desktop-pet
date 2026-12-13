@@ -1,5 +1,7 @@
 const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, globalShortcut, ipcMain, nativeImage, screen, shell } = require('electron');
 const { createPocket } = require('./pocket.cjs');
+const { createClipboardMonitor } = require('./clipboard-monitor.cjs');
+const { recognizeText } = require('./ocr.cjs');
 const { watch: watchFileSystem } = require('node:fs');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
@@ -543,6 +545,12 @@ function configureIpc() {
   });
 
   ipcMain.handle('open_dashboard', () => createDashboard());
+  ipcMain.handle('ocr:clipboard-image', () => {
+    const script = path.join(__dirname, 'ocr.ps1');
+    return recognizeText(clipboard, app.isPackaged
+      ? script.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`)
+      : script);
+  });
   ipcMain.handle('quick-capture:close', event => {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (window && !window.isDestroyed()) window.close();
@@ -900,21 +908,26 @@ async function toggleQuickCapture() {
 }
 
 async function startClipboardWatcher() {
-  const readClipboard = async () => {
-    // Awaiting also covers Electron builds where readText is asynchronous.
-    const value = await clipboard.readText();
-    return typeof value === 'string' ? value : '';
-  };
-  let lastText = await readClipboard().catch(() => '');
+  const monitor = createClipboardMonitor(
+    clipboard,
+    text => emitToWindows('clipboard-copied', { text }),
+    dataUrl => {
+      if (petWindow && !petWindow.isDestroyed()) {
+        petWindow.webContents.send('desktop:event:clipboard-image-copied', { dataUrl });
+      }
+    }
+  );
+  try {
+    await monitor.initialize();
+  } catch (error) {
+    console.error('Could not initialize the clipboard watcher:', error);
+  }
   let reading = false;
   clipboardTimer = setInterval(async () => {
     if (reading) return;
     reading = true;
     try {
-      const text = await readClipboard();
-      if (text === lastText) return;
-      lastText = text;
-      if (text.trim() && text.length <= 4000) emitToWindows('clipboard-copied', { text });
+      await monitor.poll();
     } catch (error) {
       console.error('Clipboard watcher could not read the clipboard:', error);
     } finally {
@@ -950,6 +963,9 @@ app.whenReady().then(async () => {
   }
   if (!globalShortcut.register('CommandOrControl+Shift+P', () => emitToWindows('pocket-toggle', {}))) {
     console.warn('Could not register the Ctrl+Shift+P Pocket shortcut.');
+  }
+  if (!globalShortcut.register('CommandOrControl+Shift+O', () => emitToWindows('ocr-requested', {}))) {
+    console.warn('Could not register the Ctrl+Shift+O image text shortcut.');
   }
   app.on('activate', () => {
     if (!petWindow || petWindow.isDestroyed()) void createPet();

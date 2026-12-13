@@ -8,6 +8,8 @@ import { MotivationalStoryService } from '../../core/motivational-story.service'
 import { PetStateService } from '../../core/pet-state.service';
 import { SpeechService } from '../../core/speech.service';
 import { SoundService } from '../../core/sound.service';
+import { ClipboardQrService } from '../../core/clipboard-qr.service';
+import { setManualDnd } from '../../core/desktop-bridge';
 import { TaskStoreService } from '../../core/task-store.service';
 import { CalendarStoreService } from '../../core/calendar-store.service';
 import { NewsService } from '../../core/news.service';
@@ -61,6 +63,88 @@ describe('Pet', () => {
 
   it('should create', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('clipboard read aloud sends all text to Piper in bounded chunks without copying', async () => {
+    Object.defineProperty(component, 'isDesktopShell', { value: true, configurable: true });
+    const speech = TestBed.inject(SpeechService);
+    vi.spyOn(speech, 'stop').mockResolvedValue();
+    vi.spyOn(speech, 'isSpeaking').mockResolvedValue(false);
+    const speak = vi.spyOn(speech, 'speakAndWait').mockImplementation(async (_text, callbacks) => {
+      callbacks?.onPlaybackStart?.();
+      callbacks?.onPlaybackEnd?.();
+    });
+    const copy = vi.spyOn(component.clipboardStash, 'executeActivePill');
+    const text = Array(600).fill('longword').join(' ');
+
+    component.clipboardStash.evaluateNewClipboardText(text);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.clipboard-pill').textContent).toContain('Read Aloud');
+    await component.executeClipboardPill();
+
+    expect(speak.mock.calls.length).toBeGreaterThan(1);
+    expect(speak.mock.calls.map(call => call[0]).join(' ')).toBe(text);
+    expect(speak.mock.calls.every(call => call[0].length <= 4000 && call[2] === 'en_GB-alba-medium')).toBe(true);
+    expect(copy).not.toHaveBeenCalled();
+    expect(component.clipboardStash.activePill()).toBeNull();
+  });
+
+  it('clipboard read aloud respects muted voice', async () => {
+    const speech = TestBed.inject(SpeechService);
+    speech.muted.set(true);
+    const speak = vi.spyOn(speech, 'speakAndWait');
+    component.clipboardStash.evaluateNewClipboardText(Array(121).fill('word').join(' '));
+
+    await component.executeClipboardPill();
+
+    expect(speak).not.toHaveBeenCalled();
+    expect(component.bubbleMessage()).toContain('unmute');
+    expect(component.clipboardStash.activePill()?.kind).toBe('read-aloud');
+    speech.muted.set(false);
+  });
+
+  it('clipboard read aloud stops after a speech failure', async () => {
+    Object.defineProperty(component, 'isDesktopShell', { value: true, configurable: true });
+    const speech = TestBed.inject(SpeechService);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(speech, 'stop').mockResolvedValue();
+    vi.spyOn(speech, 'isSpeaking').mockResolvedValue(false);
+    const speak = vi.spyOn(speech, 'speakAndWait').mockRejectedValue(new Error('Piper unavailable'));
+    component.clipboardStash.evaluateNewClipboardText(Array(600).fill('longword').join(' '));
+
+    await component.executeClipboardPill();
+
+    expect(speak).toHaveBeenCalledOnce();
+    expect(component.bubbleMessage()).toContain('Piper unavailable');
+  });
+
+  it('shows a decoded QR action in the clipboard pill', async () => {
+    vi.spyOn(TestBed.inject(ClipboardQrService), 'decode').mockResolvedValue('https://example.com/a');
+    await component['showClipboardQrPrompt']('data:image/png;base64,cG5n');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('.clipboard-pill').textContent).toContain('example.com');
+    expect(fixture.nativeElement.querySelector('.clipboard-pill-action').textContent).toContain('Copy Link');
+  });
+
+  it('ignores stale QR results and does not decode while DND is on', async () => {
+    let resolve!: (value: string | null) => void;
+    const decode = vi.spyOn(TestBed.inject(ClipboardQrService), 'decode').mockReturnValue(
+      new Promise(result => { resolve = result; })
+    );
+    const pending = component['showClipboardQrPrompt']('data:image/png;base64,cG5n');
+    await component['showClipboardQrPrompt'](null);
+    resolve('https://example.com');
+    await pending;
+    expect(component.clipboardStash.activePill()).toBeNull();
+
+    setManualDnd(true);
+    try {
+      await component['showClipboardQrPrompt']('data:image/png;base64,cG5n');
+      expect(decode).toHaveBeenCalledOnce();
+    } finally {
+      setManualDnd(false);
+    }
   });
 
   it('shows a dashboard history bite in Milly’s expanded bubble', async () => {

@@ -43,6 +43,34 @@
     </aside>
   }
 
+  @if (clipboardStash.activePill(); as pill) {
+    <aside
+      class="clipboard-pill"
+      role="region"
+      aria-label="Clipboard action"
+      (mouseenter)="pauseClipboardPillTimeout()"
+      (mouseleave)="resumeClipboardPillTimeout()"
+    >
+      @if (pill.swatchColor) {
+        <span
+          class="clipboard-pill-swatch"
+          [style.background]="pill.swatchColor"
+          aria-hidden="true"
+        ></span>
+      }
+      <span class="clipboard-pill-preview">{{ pill.preview }}</span>
+      <button type="button" class="clipboard-pill-action" (click)="executeClipboardPill()">
+        {{ pill.label }}
+      </button>
+      <button
+        type="button"
+        class="clipboard-pill-dismiss"
+        aria-label="Dismiss"
+        (click)="dismissClipboardPill()"
+      >×</button>
+    </aside>
+  }
+
   @if (clipboardSuggestion(); as suggestion) {
     <aside class="clipboard-prompt" role="region" aria-label="Clipboard helper">
       <span class="clipboard-prompt-text">
@@ -179,6 +207,9 @@
             <div class="quick-stash-header-actions">
               <button type="button" class="quick-stash-grab" (click)="grabClipboard()">
                 + Grab Current
+              </button>
+              <button type="button" class="quick-stash-grab" (click)="grabImageText()">
+                Grab Image Text
               </button>
               @if (clipboardStash.slots().length > 0) {
                 <button type="button" class="quick-stash-clear" (click)="clearClipboardStash()">

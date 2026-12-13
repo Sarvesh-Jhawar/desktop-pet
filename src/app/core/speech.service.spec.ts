@@ -85,6 +85,18 @@ describe('SpeechService', () => {
     });
   });
 
+  it('uses a per-request Piper voice without changing the saved voice', async () => {
+    invoke.mockResolvedValue(13);
+    await service.speak('Read this text', undefined, 'en_GB-alba-medium');
+
+    expect(invoke).toHaveBeenCalledWith('speech_speak', {
+      text: 'Read this text',
+      model: 'en_GB-alba-medium'
+    });
+    expect(service.model()).toBe('kokoro');
+    expect(localStorage.getItem('milly.speech-model.v1')).toBeNull();
+  });
+
   it('persists and sends the selected Linnet voice', async () => {
     invoke.mockResolvedValue(14);
     service.setModel('linnet-male');

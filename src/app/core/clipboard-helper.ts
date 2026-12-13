@@ -68,3 +68,11 @@ export function analyzeClipboard(raw: string, now = new Date()): ClipboardSugges
   const scheduledAt = parseClipboardDateTime(text, now);
   return scheduledAt ? { kind: 'datetime', text, scheduledAt } : null;
 }
+
+export async function writeClipboardText(text: string): Promise<void> {
+  const clipboard = globalThis.navigator?.clipboard;
+  if (!clipboard?.writeText) {
+    throw new Error('Clipboard access is unavailable in this window.');
+  }
+  await clipboard.writeText(text);
+}

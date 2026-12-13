@@ -20,6 +20,7 @@ import {
   getCurrentWindow,
   invoke,
   isDesktopRuntime,
+  isDndActive,
   listen,
   load,
   LogicalSize,
@@ -45,10 +46,12 @@ import { PetRulesService } from '../../core/pet-rules.service';
 import { DialogueService } from '../../core/dialogue.service';
 import { SoundService } from '../../core/sound.service';
 import { ClipboardStashService } from '../../core/clipboard-stash.service';
+import { ClipboardQrService } from '../../core/clipboard-qr.service';
 import type { ClipboardStashSlot } from '../../core/clipboard-stash.service';
 import { NotesService } from '../../core/notes.service';
 import type { QuickNote } from '../../core/notes.service';
 import { SpeechService, splitSpeechText } from '../../core/speech.service';
+import type { SpeechModel } from '../../core/speech.service';
 import { NewsService } from '../../core/news.service';
 import type { NewsArticle } from '../../core/news.service';
 import { MotivationalQuoteService } from '../../core/motivational-quote.service';
@@ -89,7 +92,11 @@ interface SpeechQueueItem {
   fallbackDurationMs: number;
   generation: number;
   expandBubble?: boolean;
+  model?: SpeechModel;
   onPlaybackStart?: () => void;
+  onUnavailable?: () => void;
+  onFailure?: (error: unknown) => void;
+  onCancelled?: () => void;
   resolve: () => void;
 }
 
@@ -278,11 +285,14 @@ export class Pet implements OnInit, OnDestroy {
   private readonly sound = inject(SoundService);
 
   readonly clipboardStash = inject(ClipboardStashService);
+  private readonly clipboardQr = inject(ClipboardQrService);
   readonly pocket = inject(PocketService);
   readonly pocketOpen = signal(false);
   readonly pocketDragOver = signal(false);
   private pocketHideTimeout?: ReturnType<typeof setTimeout>;
   private unlistenPocketToggle?: () => void;
+  private unlistenOcr?: () => void;
+  private grabbingImageText = false;
 
   readonly notesService = inject(NotesService);
 
@@ -340,7 +350,10 @@ export class Pet implements OnInit, OnDestroy {
   private backgroundRemovalFrame?: number;
   private unlistenGlobalCursor?: () => void;
   private unlistenClipboard?: () => void;
+  private unlistenClipboardImage?: () => void;
+  private clipboardEventVersion = 0;
   private clipboardPromptTimeout?: ReturnType<typeof setTimeout>;
+  private clipboardPillTimeout?: ReturnType<typeof setTimeout>;
   readonly clipboardSuggestion = signal<ClipboardSuggestion | null>(null);
 
   @ViewChild('petCanvas', { static: true })
@@ -582,10 +595,19 @@ export class Pet implements OnInit, OnDestroy {
 
     if (this.isDesktopShell) {
       void listen<{ text: string }>('clipboard-copied', event => {
+        this.clipboardEventVersion += 1;
         this.showClipboardPrompt(event.payload.text);
       }).then(unlisten => {
         this.unlistenClipboard = unlisten;
       }).catch(error => console.error('Could not watch for copied text:', error));
+      void listen<{ dataUrl: string | null }>('clipboard-image-copied', event => {
+        void this.showClipboardQrPrompt(event.payload.dataUrl);
+      }).then(unlisten => {
+        this.unlistenClipboardImage = unlisten;
+      }).catch(error => console.error('Could not watch for copied images:', error));
+      void listen('ocr-requested', () => void this.grabImageText()).then(unlisten => {
+        this.unlistenOcr = unlisten;
+      }).catch(error => console.error('Could not watch for the image text shortcut:', error));
       void listen('pocket-toggle', () => this.togglePocket()).then(unlisten => {
         this.unlistenPocketToggle = unlisten;
       }).catch(error => console.error('Could not watch for the Pocket shortcut:', error));
@@ -1069,7 +1091,14 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     fallbackDurationMs: number,
     throttleClick = false,
     generation = this.speechQueueGeneration,
-    options?: { expandBubble?: boolean; onPlaybackStart?: () => void }
+    options?: {
+      expandBubble?: boolean;
+      onPlaybackStart?: () => void;
+      model?: SpeechModel;
+      onUnavailable?: () => void;
+      onFailure?: (error: unknown) => void;
+      onCancelled?: () => void;
+    }
   ): Promise<void> {
     if (generation !== this.speechQueueGeneration) {
       return Promise.resolve();
@@ -1180,6 +1209,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
                   }
                 },
                 onPlaybackUnavailable: () => {
+                  item.onUnavailable?.();
                   this.setSpeakingAnimation(false);
                   playbackUnavailable = true;
                   bubbleShown = true;
@@ -1200,9 +1230,10 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
                     this.hideBubble(item.message);
                   }
                 }
-              });
+              }, item.model);
             } catch (error) {
               console.error('Failed to speak a pet interaction:', error);
+              item.onFailure?.(error);
               this.setSpeakingAnimation(false);
               this.speechPlaybackActive.set(false);
               this.showBubble(item.message, item.fallbackDurationMs);
@@ -1222,6 +1253,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
             }
             if (cancelled) {
               if (item.navigationVersion !== navigationVersion) continue;
+              item.onCancelled?.();
               const remaining = this.speechQueue.splice(0);
               for (const queuedItem of remaining) {
                 queuedItem.resolve();
@@ -1958,6 +1990,33 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
       this.quickStashError.set(
         error instanceof Error ? error.message : 'Could not read the clipboard.'
       );
+    }
+  }
+
+  async grabImageText(): Promise<void> {
+    if (this.grabbingImageText) return;
+    this.grabbingImageText = true;
+    this.quickStashError.set('');
+    this.quickStashStatus.set('');
+    try {
+      const words = await this.clipboardStash.scanClipboardImageText();
+      if (words === 0) {
+        this.quickStashStatus.set('No text found in the image.');
+        this.showBubble('I could not find any text in that image.', 3500);
+        return;
+      }
+      this.clipboardEventVersion += 1;
+      this.sound.play('clipboardGrab');
+      this.quickStashStatus.set(`${words} words copied.`);
+      if (this.clipboardStash.activePill()) this.startClipboardPillTimeout(8_000);
+      else this.showBubble(`Copied ${words} words from the image.`, 3000);
+    } catch (error) {
+      console.error('Could not extract text from the clipboard image:', error);
+      const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (Error: )?/, '') : '';
+      this.quickStashError.set(message || 'Could not read text from the image.');
+      this.showBubble(message || 'Could not read text from the image.', 4500);
+    } finally {
+      this.grabbingImageText = false;
     }
   }
 
@@ -3201,7 +3260,7 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     const target = event.target;
     const onInteractiveOverlay =
       target instanceof Element &&
-      Boolean(target.closest('.quick-action-wheel, .speech-bubble, .health-banner, .clipboard-prompt, .pocket-shelf'));
+      Boolean(target.closest('.quick-action-wheel, .speech-bubble, .health-banner, .clipboard-prompt, .clipboard-pill, .pocket-shelf'));
     const canvas = this.displayCanvasRef.nativeElement;
     const bounds = canvas.getBoundingClientRect();
     const x = Math.floor((event.clientX - bounds.left) * canvas.width / bounds.width);
@@ -3439,11 +3498,125 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
   }
 
   private showClipboardPrompt(text: string): void {
+    this.clipboardStash.evaluateNewClipboardText(text);
+    if (this.clipboardStash.activePill()) this.startClipboardPillTimeout();
+    if (isDndActive()) return;
+
     const suggestion = analyzeClipboard(text);
     if (!suggestion) return;
     this.clipboardSuggestion.set(suggestion);
     if (this.clipboardPromptTimeout) clearTimeout(this.clipboardPromptTimeout);
     this.clipboardPromptTimeout = setTimeout(() => this.dismissClipboardPrompt(), 10_000);
+  }
+
+  private async showClipboardQrPrompt(dataUrl: string | null): Promise<void> {
+    const version = ++this.clipboardEventVersion;
+    this.dismissClipboardPill();
+    if (isDndActive() || dataUrl === null) return;
+    try {
+      const payload = await this.clipboardQr.decode(dataUrl);
+      if (version !== this.clipboardEventVersion || isDndActive()) return;
+      this.clipboardStash.evaluateQrText(payload);
+      if (this.clipboardStash.activePill()) this.startClipboardPillTimeout(payload === null ? 8_000 : 5_000);
+    } catch (error) {
+      console.error('Could not decode the clipboard image:', error);
+    }
+  }
+
+  private startClipboardPillTimeout(duration = 5_000): void {
+    if (this.clipboardPillTimeout) clearTimeout(this.clipboardPillTimeout);
+    this.clipboardPillTimeout = setTimeout(() => {
+      this.dismissClipboardPill();
+      this.clipboardPillTimeout = undefined;
+    }, duration);
+  }
+
+  pauseClipboardPillTimeout(): void {
+    if (this.clipboardPillTimeout) {
+      clearTimeout(this.clipboardPillTimeout);
+      this.clipboardPillTimeout = undefined;
+    }
+  }
+
+  resumeClipboardPillTimeout(): void {
+    this.startClipboardPillTimeout(4_000);
+  }
+
+  async executeClipboardPill(): Promise<void> {
+    const pill = this.clipboardStash.activePill();
+    if (!pill) return;
+    if (pill.kind === 'ocr') {
+      this.dismissClipboardPill();
+      await this.grabImageText();
+      return;
+    }
+    if (pill.kind === 'read-aloud') {
+      if (isDndActive() || this.speech.muted()) {
+        this.showBubble('Turn off Do Not Disturb and unmute voice to read aloud.', 4000);
+        return;
+      }
+      this.dismissClipboardPill();
+      await this.readClipboardAloud(pill.outputText);
+      return;
+    }
+    try {
+      await this.clipboardStash.executeActivePill();
+      this.sound.play('clipboardCopy');
+      if (this.clipboardPillTimeout) clearTimeout(this.clipboardPillTimeout);
+      this.clipboardPillTimeout = undefined;
+    } catch (error) {
+      console.error('Could not execute the clipboard action:', error);
+    }
+  }
+
+  private async readClipboardAloud(text: string): Promise<void> {
+    if (!this.isDesktopShell) {
+      this.showBubble('Read Aloud is available in the desktop app.', 4000);
+      return;
+    }
+    const selectedModel = this.speech.model();
+    const model: SpeechModel = selectedModel === 'en_US-amy-medium'
+      ? selectedModel : 'en_GB-alba-medium';
+    const chunks: string[] = [];
+    for (const sentence of splitSpeechText(text, 3500)) {
+      const last = chunks.length - 1;
+      if (last >= 0 && chunks[last].length + 1 + sentence.length <= 3500) {
+        chunks[last] += ` ${sentence}`;
+      } else {
+        chunks.push(sentence);
+      }
+    }
+    const generation = await this.replaceSpeechQueue();
+    for (const chunk of chunks) {
+      if (generation !== this.speechQueueGeneration || isDndActive() || this.speech.muted()) return;
+      let interrupted = false;
+      let failure: unknown;
+      await this.enqueueSpeech(chunk, 4000, false, generation, {
+        expandBubble: true,
+        model,
+        onUnavailable: () => { interrupted = true; },
+        onCancelled: () => { interrupted = true; },
+        onFailure: error => { failure = error; }
+      });
+      if (generation !== this.speechQueueGeneration) return;
+      if (failure || this.speech.status() === 'error') {
+        const message = failure instanceof Error ? failure.message : this.speech.errorMessage();
+        this.showBubble(`Could not read aloud: ${message || 'Speech is unavailable.'}`, 5000);
+        return;
+      }
+      if (interrupted) {
+        if (!isDndActive() && !this.speech.muted()) {
+          this.showBubble('Speech is unavailable or was stopped.', 4000);
+        }
+        return;
+      }
+    }
+  }
+
+  dismissClipboardPill(): void {
+    if (this.clipboardPillTimeout) clearTimeout(this.clipboardPillTimeout);
+    this.clipboardPillTimeout = undefined;
+    this.clipboardStash.dismissActivePill();
   }
 
   dismissClipboardPrompt(): void {
@@ -3509,6 +3682,8 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     event.preventDefault();
     this.pocketDragOver.set(false);
     if (!event.dataTransfer) return;
+    const droppedImages = Array.from(event.dataTransfer.files).filter(file => file.type.startsWith('image/'));
+    void this.scanDroppedQr(droppedImages);
     void this.pocket.addFromDrop(event.dataTransfer).then(result => {
       if (result.added > 0) {
         this.sound.play('clipboardGrab');
@@ -3528,6 +3703,23 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
       this.showBubble('I could not pocket that. Please try again.', 3500);
     });
   };
+
+  private async scanDroppedQr(files: File[]): Promise<void> {
+    if (!files.length || isDndActive()) return;
+    const version = ++this.clipboardEventVersion;
+    for (const file of files) {
+      try {
+        const payload = await this.clipboardQr.decodeFile(file);
+        if (version !== this.clipboardEventVersion || isDndActive()) return;
+        if (payload === null) continue;
+        this.clipboardStash.evaluateQrText(payload);
+        if (this.clipboardStash.activePill()) this.startClipboardPillTimeout();
+        return;
+      } catch (error) {
+        console.error('Could not scan the dropped image for a QR code:', error);
+      }
+    }
+  }
 
   togglePocket(): void {
     if (this.pocketOpen()) this.closePocket();
@@ -3834,12 +4026,16 @@ console.log('--- All enums in file ---', JSON.stringify(this.rive?.enums(), null
     this.unlistenPetBodyDesignsChanged?.();
     this.unlistenPetFocus?.();
     this.unlistenClipboard?.();
+    this.unlistenClipboardImage?.();
+    this.clipboardEventVersion += 1;
     this.unlistenPocketToggle?.();
+    this.unlistenOcr?.();
     if (this.pocketHideTimeout) clearTimeout(this.pocketHideTimeout);
     window.removeEventListener('dragover', this.onPocketDragOver);
     window.removeEventListener('dragleave', this.onPocketDragLeave);
     window.removeEventListener('drop', this.onPocketDrop);
     if (this.clipboardPromptTimeout) clearTimeout(this.clipboardPromptTimeout);
+    if (this.clipboardPillTimeout) clearTimeout(this.clipboardPillTimeout);
     this.unlistenGlobalCursor?.();
     this.health.stop();
     this.health.onHabitStarted = undefined;

@@ -282,6 +282,10 @@ export function openNoteExportFile(fileName: string): Promise<void> {
   return invoke<void>('notes:file:open', { fileName });
 }
 
+export function ocrClipboardImage(): Promise<string> {
+  return invoke<string>('ocr:clipboard-image');
+}
+
 export function isPermissionGranted(): Promise<boolean> {
   return invoke<boolean>('notification:is-permission-granted');
 }

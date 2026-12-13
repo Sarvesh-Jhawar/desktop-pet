@@ -12,6 +12,7 @@ Desktop Pet is an Angular desktop companion application with an Electron shell. 
 - Today's Google News headlines by topic in the dashboard, with article links and the five latest read aloud from the quick menu
 - On This Day history bites on the dashboard, sourced from Wikipedia and optionally read aloud by Milly
 - Pet behavior responses
+- Clipboard action pill for formatting JSON, decoding and unescaping text, converting colors and units, evaluating arithmetic, and reading long text aloud
 - Speech synthesis with sentence navigation and an expandable dialogue bubble
 - Frameless transparent pet window, always-on-top behavior, system tray, notifications, and autostart using Electron
 
@@ -117,6 +118,10 @@ npm test
 - The Electron shell uses a restricted preload bridge for IPC; Node.js integration is disabled in Angular renderer windows.
 - `npm run electron` launches the pet and starts an Angular dev server on port 4200 if one is not already available.
 - News topics and today's headlines are stored locally. News searches (up to the first eight topics) are sent to Google News; browser preview may be blocked by CORS, while Electron fetches the feed through its main process.
+- Copy an arithmetic expression using `+`, `-`, `*`, `/`, and parentheses, or a temperature, distance, weight, or height to preview a result. Supported conversions include °F/°C, miles/km, pounds/kg, feet or inches/cm, and combined heights such as `6 ft 2 in`. Select **Copy Result** to copy the answer. Clipboard actions are suppressed during Do Not Disturb.
+- Copy text longer than 120 words to see an estimated reading time (150 words per minute). **Read Aloud** uses the selected Piper voice, or Alba if another speech engine is selected, without changing your voice setting. Voice must be unmuted.
+- In Electron, copy or snip an image containing a QR code to decode it locally and copy its link, UPI ID, Wi-Fi password, or text. The pill does not display Wi-Fi passwords or OTP secrets. Images over 5 MiB encoded or 16 MiB decoded are skipped; crop larger screenshots before copying. QR detection is suppressed during Do Not Disturb.
+- On Windows, copy an image (right-click **Copy image** or `Win + Shift + S`). If it has no QR code, the pill offers **Extract Text**. You can also press `Ctrl + Shift + O` (or open the radial wheel > Clipboard Stash > **Grab Image Text**) to extract its text offline with Windows OCR. The text is copied to the clipboard and a pill offers **Read Aloud**. Requires an installed Windows OCR language pack (Settings > Time & language > Language & region).
 
 ## License
 
